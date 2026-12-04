@@ -161,18 +161,20 @@ export class IdentityManager {
     // lingers in the address bar whichever branch below wins.
     const handedOffId = this.consumeInAppHandoff();
     let anonymousId = cookies.get('__dl_visitor_id');
-    // 0. A server-set copy of our id outlives Safari's 7-day cap on the script's
-    //    own cookie, so it wins. Only a value that looks exactly like an id we
-    //    generate is trusted; anything else is ignored. Equal to our cookie: the
-    //    branch below runs unchanged (no rewrite). Absent: nothing here runs.
-    const serverId = this.readServerVisitorId();
-    if (serverId && serverId !== anonymousId) {
-      this.persistAnonymousId(serverId);
-      return serverId;
-    }
     if (anonymousId) {
       storage.set('dl_anonymous_id', anonymousId); // sync to localStorage
       return anonymousId;
+    }
+    // 1b. Our cookie is gone (Safari deletes script-written cookies after 7
+    //     days): a copy the site's own server set (__dl_vid_s) restores the
+    //     visitor, ahead of this origin's localStorage, which can hold an id a
+    //     reset() on another subdomain moved away from. Only a FALLBACK: it never
+    //     overrides a live __dl_visitor_id, so a stale or planted copy cannot
+    //     undo a reset() or flip the id between pages. Absent: one read, no write.
+    const serverId = this.readServerVisitorId();
+    if (serverId) {
+      this.persistAnonymousId(serverId);
+      return serverId;
     }
     anonymousId = storage.getString('dl_anonymous_id'); // raw string, no JSON.parse
     if (anonymousId) {
@@ -226,14 +228,27 @@ export class IdentityManager {
   }
 
   /**
-   * The server-set visitor id, or null when the cookie is absent, malformed, or
-   * the value a reset() on this browser moved away from. Reads only: no write
+   * The server-set visitor id, or null when the cookie is absent, malformed,
+   * present twice with different values, or the value a reset() on this
+   * browser moved away from. Reads only: no write
    * happens unless the cookie is there and valid.
    */
   private readServerVisitorId(): string | null {
     try {
-      const value = cookies.get(SERVER_VISITOR_COOKIE);
-      if (value === null || !SERVER_VISITOR_ID_RE.test(value)) return null;
+      // Every copy, not just the first: two copies with different values (say
+      // a stale one on a narrower Path) are ambiguous, so none is trusted.
+      const values = new Set<string>();
+      for (const pair of (document.cookie || '').split(';')) {
+        const trimmed = pair.trim();
+        const eq = trimmed.indexOf('=');
+        if (eq === -1 || trimmed.slice(0, eq) !== SERVER_VISITOR_COOKIE) continue;
+        let raw = trimmed.slice(eq + 1);
+        try { raw = decodeURIComponent(raw); } catch { /* keep raw; the shape test rejects it */ }
+        values.add(raw);
+      }
+      if (values.size !== 1) return null;
+      const [value] = Array.from(values);
+      if (!SERVER_VISITOR_ID_RE.test(value)) return null;
       if (storage.getString(SERVER_VISITOR_CLEARED_KEY) === value) return null;
       return value;
     } catch {
@@ -249,8 +264,9 @@ export class IdentityManager {
    *
    * A script cannot delete an HttpOnly cookie, nor one set with another Path or
    * Domain. An HttpOnly copy is invisible to this script, so it is never read
-   * either; a copy on another Path is still read on that path, which is why
-   * reset() also remembers the value it moved away from.
+   * either. A copy on another Path stays; it is only ever a fallback (never
+   * over a live __dl_visitor_id), and reset() remembers the value it moved away
+   * from so that copy is not trusted later.
    */
   clearServerVisitorCookie(): string | null {
     let previous: string | null = null;
@@ -717,8 +733,8 @@ export class IdentityManager {
     // Update root domain cookie with new ID
     this.setRootDomainCookie('__dl_visitor_id', this.anonymousId);
 
-    // A server-set copy of the old id would bring it back on the next page
-    // load. Expire it (the site's server re-creates it from the new id), and
+    // A server-set copy of the old id would bring it back once Safari drops
+    // the cookie written above. Expire it (the site's server re-creates it from the new id), and
     // remember the old value in case the cookie could not be deleted (another
     // Path or Domain). Nothing is written when there is no such cookie.
     const previousServerId = this.clearServerVisitorCookie();

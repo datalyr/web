@@ -2685,6 +2685,8 @@ class Datalyr {
       // before the decline can't drain if consent is later re-granted.
       this.queue.clear();
       this.queue.clearOffline();
+      // see optOut() — the server-set visitor cookie goes too.
+      this.identity.clearServerVisitorCookie();
     }
 
     const marketingBlocked = this.shopifyMarketingConsent() === false;

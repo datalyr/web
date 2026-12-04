@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Safari 7-day limit: the script now reads a server-set copy of the visitor id, `__dl_vid_s`, before its own `__dl_visitor_id`. Safari deletes cookies written by JavaScript after 7 days; a cookie the site's own server sets keeps its lifetime, so a returning Safari visitor keeps their id. Only a value of the exact shape the script generates (`anon_` + a lowercase UUID) is trusted; anything else is ignored. When it differs from `__dl_visitor_id`, it wins and the script rewrites its own cookie and `dl_dl_anonymous_id` to match. `reset()` expires it (and ignores the old value if it cannot be deleted); `optOut()` and `setConsent({ analytics: false })` expire it. Without the cookie nothing changes: the same cookie, value, attributes, localStorage writes and first event as 1.10.0.
+- Safari 7-day limit: when the script's own `__dl_visitor_id` cookie is gone (Safari deletes cookies written by JavaScript after 7 days), the script now restores the visitor from `__dl_vid_s`, a copy the site's own server sets (a server-set cookie keeps its lifetime). It is read before this origin's localStorage copy and never overrides a live `__dl_visitor_id`. Only a value of the exact shape the script generates (`anon_` + a lowercase UUID), present once (or as identical copies), is trusted; anything else is ignored. When used, the script rewrites its own cookie and `dl_dl_anonymous_id` to it. `reset()` expires it (and ignores the old value later if it could not be deleted); `optOut()`, `setConsent({ analytics: false })` and a Shopify consent decline expire it. Without the cookie nothing changes: the same cookie, value, attributes, localStorage writes and first event as 1.10.0.
 
 ## 1.10.0
 

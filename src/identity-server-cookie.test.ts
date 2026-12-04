@@ -8,9 +8,11 @@
  *
  * Safari caps cookies written by JavaScript at 7 days. A site's own server can
  * copy our visitor id into `__dl_vid_s`; a server-set cookie keeps its lifetime.
- * The script reads it first: a valid value wins and our own cookie and
- * localStorage copy are rewritten to match; anything that is not exactly an id
- * this script generates is ignored. Reset and opt-out expire it.
+ * The script uses it only when its own `__dl_visitor_id` is gone, ahead of this
+ * origin's localStorage: a valid value restores the visitor and our cookie and
+ * localStorage copy are rewritten to it; anything that is not exactly an id
+ * this script generates, or two copies that disagree, is ignored. It never
+ * overrides a live `__dl_visitor_id`. Reset and opt-out expire it.
  *
  * The no-change case (no `__dl_vid_s`) is pinned in identity-no-change.test.ts.
  */
@@ -91,7 +93,7 @@ function cookieValue(name: string): string | null {
   return null;
 }
 
-describe('__dl_vid_s is read first', () => {
+describe('__dl_vid_s restores a visitor whose cookie Safari deleted', () => {
   let rec: ReturnType<typeof recordWrites> | null = null;
 
   beforeEach(() => {
@@ -105,8 +107,25 @@ describe('__dl_vid_s is read first', () => {
     clearAll();
   });
 
-  test('wins over a different __dl_visitor_id; our cookie and localStorage are rewritten to match', () => {
+  test('never overrides a live __dl_visitor_id: exactly today\'s returning-visitor writes', () => {
     rootCookie('__dl_visitor_id', A);
+    serverCookie(B);
+    rec = recordWrites();
+    const identity = new IdentityManager();
+    expect(identity.getAnonymousId()).toBe(A);
+    expect(rec.log).toEqual([`set dl_dl_anonymous_id=${A}`]);
+  });
+
+  test('equal to __dl_visitor_id: exactly today\'s returning-visitor writes (no cookie rewrite)', () => {
+    rootCookie('__dl_visitor_id', B);
+    serverCookie(B);
+    rec = recordWrites();
+    const identity = new IdentityManager();
+    expect(identity.getAnonymousId()).toBe(B);
+    expect(rec.log).toEqual([`set dl_dl_anonymous_id=${B}`]);
+  });
+
+  test('our cookie gone, localStorage holds another id: the server copy wins and both are rewritten', () => {
     storage.set('dl_anonymous_id', A);
     serverCookie(B);
     rec = recordWrites();
@@ -121,13 +140,16 @@ describe('__dl_vid_s is read first', () => {
     expect(cookieValue(SERVER_VISITOR_COOKIE)).toBe(B); // the server's cookie is never written by the script
   });
 
-  test('equal to __dl_visitor_id: exactly the writes of a returning visitor today (no cookie rewrite)', () => {
-    rootCookie('__dl_visitor_id', B);
-    serverCookie(B);
-    rec = recordWrites();
-    const identity = new IdentityManager();
-    expect(identity.getAnonymousId()).toBe(B);
-    expect(rec.log).toEqual([`set dl_dl_anonymous_id=${B}`]);
+  test('two copies with different values are ambiguous: neither is used', () => {
+    serverCookie(A, '/landing');
+    serverCookie(B, '/');
+    expect(new IdentityManager().getAnonymousId()).toBe(NEW_ID);
+  });
+
+  test('two identical copies are fine', () => {
+    serverCookie(B, '/landing');
+    serverCookie(B, '/');
+    expect(new IdentityManager().getAnonymousId()).toBe(B);
   });
 
   test('Safari dropped our cookie and localStorage: the server copy restores the visitor', () => {
@@ -151,7 +173,6 @@ describe('__dl_vid_s is read first', () => {
   });
 
   test('tracking not allowed at init: adopted in memory only, nothing written', () => {
-    rootCookie('__dl_visitor_id', A);
     serverCookie(B);
     rec = recordWrites();
     const identity = new IdentityManager({ persistNewId: false });
@@ -250,7 +271,10 @@ describe('reset() and the server cookie', () => {
     expect(identity.getAnonymousId()).toBe(B);
     identity.reset();
     expect(cookieValue(SERVER_VISITOR_COOKIE)).toBe(B); // the real limit: still there
-    expect(new IdentityManager().getAnonymousId()).toBe(NEW_ID); // but no longer trusted
+    expect(new IdentityManager().getAnonymousId()).toBe(NEW_ID); // our live cookie wins
+    // Safari later deletes our cookie: the stuck old copy is still not trusted.
+    document.cookie = '__dl_visitor_id=; domain=.example.com; path=/; max-age=0';
+    expect(new IdentityManager().getAnonymousId()).toBe(NEW_ID);
   });
 
   test('a fresh server copy of the NEW id after reset is trusted again', () => {
@@ -258,6 +282,8 @@ describe('reset() and the server cookie', () => {
     serverCookie(B);
     new IdentityManager().reset();
     serverCookie(NEW_ID);
+    document.cookie = '__dl_visitor_id=; domain=.example.com; path=/; max-age=0';
+    localStorage.clear();
     expect(new IdentityManager().getAnonymousId()).toBe(NEW_ID);
   });
 });
@@ -324,6 +350,23 @@ describe('opt-out and consent withdrawal clear the server cookie', () => {
     return instance;
   }
 
+  test.each([
+    ['optOut()', (i: any) => i.optOut()],
+    ['setConsent({ analytics: false })', (i: any) => i.setConsent({ analytics: false })],
+  ])('%s without __dl_vid_s: no write touches it', async (_label, act) => {
+    rootCookie('__dl_visitor_id', B);
+    const instance = await makeSdk();
+    const rec = recordWrites();
+    try {
+      act(instance);
+      expect(rec.log.filter((w) => w.includes(SERVER_VISITOR_COOKIE))).toEqual([]);
+    } finally {
+      rec.restore();
+    }
+    expect(cookieValue('__dl_visitor_id')).toBe(B);
+    instance.destroy?.();
+  });
+
   test('optOut() expires __dl_vid_s and keeps __dl_visitor_id as before', async () => {
     rootCookie('__dl_visitor_id', B);
     serverCookie(B);
@@ -343,8 +386,8 @@ describe('opt-out and consent withdrawal clear the server cookie', () => {
     instance.destroy?.();
   });
 
-  test('the first event after adoption carries the server id in every identity field', async () => {
-    rootCookie('__dl_visitor_id', A);
+  test('the first event after adoption carries the server id, not the stale localStorage id', async () => {
+    storage.set('dl_anonymous_id', A);
     serverCookie(B);
     const instance = await makeSdk();
     const seen: any[] = [];
