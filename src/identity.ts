@@ -9,6 +9,23 @@ import { IN_APP_HANDOFF_PARAM, isInAppBrowser, parseInAppHandoff } from './in-ap
 
 const VISITOR_ID_RE = /^anon_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Safari caps a cookie written by JavaScript at 7 days, so a returning Safari
+ * visitor came back as a new one. The site's OWN server may copy our visitor id
+ * into this cookie (400 days, Path=/, Secure, SameSite=Lax, not HttpOnly);
+ * a server-set cookie keeps its lifetime. Absent, it changes nothing.
+ */
+export const SERVER_VISITOR_COOKIE = '__dl_vid_s';
+/**
+ * The shape this script has always generated: `anon_` + a lowercase UUID
+ * (crypto.randomUUID() and the fallback in generateUUID() are both lowercase).
+ * Stricter than VISITOR_ID_RE on purpose: a case variant of a real id is not
+ * one we wrote, and adopting it would split one visitor in two downstream.
+ */
+const SERVER_VISITOR_ID_RE = /^anon_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The server-cookie value a reset() moved away from (when the cookie could not be deleted). */
+const SERVER_VISITOR_CLEARED_KEY = 'vid_s_cleared';
+
 export type UserIdKind = 'provisional' | 'auto' | null;
 
 /** 32-bit FNV-1a: ties the kind record to its user id without storing the id again. */
@@ -144,6 +161,15 @@ export class IdentityManager {
     // lingers in the address bar whichever branch below wins.
     const handedOffId = this.consumeInAppHandoff();
     let anonymousId = cookies.get('__dl_visitor_id');
+    // 0. A server-set copy of our id outlives Safari's 7-day cap on the script's
+    //    own cookie, so it wins. Only a value that looks exactly like an id we
+    //    generate is trusted; anything else is ignored. Equal to our cookie: the
+    //    branch below runs unchanged (no rewrite). Absent: nothing here runs.
+    const serverId = this.readServerVisitorId();
+    if (serverId && serverId !== anonymousId) {
+      this.persistAnonymousId(serverId);
+      return serverId;
+    }
     if (anonymousId) {
       storage.set('dl_anonymous_id', anonymousId); // sync to localStorage
       return anonymousId;
@@ -197,6 +223,48 @@ export class IdentityManager {
     anonymousId = `anon_${generateUUID()}`;
     this.persistAnonymousId(anonymousId);
     return anonymousId;
+  }
+
+  /**
+   * The server-set visitor id, or null when the cookie is absent, malformed, or
+   * the value a reset() on this browser moved away from. Reads only: no write
+   * happens unless the cookie is there and valid.
+   */
+  private readServerVisitorId(): string | null {
+    try {
+      const value = cookies.get(SERVER_VISITOR_COOKIE);
+      if (value === null || !SERVER_VISITOR_ID_RE.test(value)) return null;
+      if (storage.getString(SERVER_VISITOR_CLEARED_KEY) === value) return null;
+      return value;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Expire the server-set visitor cookie (reset, opt-out, consent withdrawal),
+   * on the root domain and host-only, Path=/ — the attributes the setup guide
+   * tells servers to use. Returns the value that was visible before, or null
+   * (and writes nothing) when there was none.
+   *
+   * A script cannot delete an HttpOnly cookie, nor one set with another Path or
+   * Domain. An HttpOnly copy is invisible to this script, so it is never read
+   * either; a copy on another Path is still read on that path, which is why
+   * reset() also remembers the value it moved away from.
+   */
+  clearServerVisitorCookie(): string | null {
+    let previous: string | null = null;
+    try {
+      previous = cookies.get(SERVER_VISITOR_COOKIE);
+      if (previous === null) return null;
+      const secure = location.protocol === 'https:' ? '; Secure' : '';
+      const expired = `${SERVER_VISITOR_COOKIE}=; path=/; max-age=0; SameSite=Lax${secure}`;
+      document.cookie = `${expired}; domain=${getRootDomain()}`;
+      document.cookie = expired;
+    } catch {
+      // best-effort
+    }
+    return previous;
   }
 
   /**
@@ -648,6 +716,15 @@ export class IdentityManager {
 
     // Update root domain cookie with new ID
     this.setRootDomainCookie('__dl_visitor_id', this.anonymousId);
+
+    // A server-set copy of the old id would bring it back on the next page
+    // load. Expire it (the site's server re-creates it from the new id), and
+    // remember the old value in case the cookie could not be deleted (another
+    // Path or Domain). Nothing is written when there is no such cookie.
+    const previousServerId = this.clearServerVisitorCookie();
+    if (previousServerId !== null && SERVER_VISITOR_ID_RE.test(previousServerId)) {
+      storage.set(SERVER_VISITOR_CLEARED_KEY, previousServerId);
+    }
   }
 
   /**
