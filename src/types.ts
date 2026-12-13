@@ -52,6 +52,16 @@ export interface DatalyrConfig {
   // Performance
   enablePerformanceTracking?: boolean;  // Default: true
   enableFingerprinting?: boolean;       // Default: true (standard mode only)
+  /**
+   * Default: false. When true, events leave out duplicate and misleading auto-captured
+   * properties: the camelCase twins of first/last-touch fields (firstTouchSource …
+   * daysSinceFirstTouch) and referrerHost; landingPage / landingPath (always the current
+   * page; use url / path); session_duration (equals time_since_session_start);
+   * performance.timeOnPage, a 0 pageLoadTime, and performance on route-change pageviews.
+   * session_events then counts tracked events only, and session_events /
+   * session_page_views include the event that opens a session. Off = unchanged output.
+   */
+  cleanEventProperties?: boolean;
   
   // Retry & Network
   maxRetries?: number;                  // Default: 5
