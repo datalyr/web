@@ -6,6 +6,7 @@
  * the IPv4 token when an echo URL is configured; the redirect waits at most
  * 800 ms for it.
  */
+import { sanitizeEventData } from './utils';
 import {
   appClickSignalsEnabled,
   collectClickSignals,
@@ -72,6 +73,12 @@ describe('click-signals helpers', () => {
     expect(validIpV4Token({ family: 'v4', token: '198.51.100.7' })).toBeNull();
     expect(validIpV4Token({ family: 'v4', token: `v1.${'a'.repeat(600)}.b` })).toBeNull();
     expect(validIpV4Token(null)).toBeNull();
+  });
+
+  test('sanitizer keeps ip_v4_token only in the signed shape; other token keys still dropped', () => {
+    expect(sanitizeEventData({ ip_v4_token: TOKEN })).toEqual({ ip_v4_token: TOKEN });
+    expect(sanitizeEventData({ ip_v4_token: 'plain-secret' })).toEqual({});
+    expect(sanitizeEventData({ token: TOKEN, access_token: TOKEN, my_token: TOKEN })).toEqual({});
   });
 
   test('fetch: returns the token, null on error status or rejection', async () => {
@@ -148,7 +155,7 @@ describe('trackAppDownloadClick with click signals', () => {
     });
     await instance.ready();
     // Stand-in for the container: only the remote config is read here.
-    instance.container = { getRemoteConfig: () => remote, destroy: () => undefined };
+    instance.container = { getRemoteConfig: () => remote, cleanupAllIframes: () => undefined };
     jest.spyOn(instance.queue, 'forceFlush').mockResolvedValue(undefined);
     const enqueue = jest.spyOn(instance.queue, 'enqueue');
     fetchMock.mockClear();

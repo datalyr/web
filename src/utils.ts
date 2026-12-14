@@ -127,6 +127,13 @@ const SENSITIVE_KEY_COMPOUNDS = [
   'creditcard', 'cardnumber'
 ];
 
+// The one SDK-owned key the word list would drop: the app-store click's
+// server-signed IPv4 token (click-signals.ts). Kept only under exactly this key
+// and only in the signed `v1.<payload>.<sig>` shape; any other value is dropped
+// as before. Ingest never stores it.
+const IP_V4_TOKEN_KEY = 'ip_v4_token';
+const IP_V4_TOKEN_SHAPE = /^v1\.[A-Za-z0-9_-]{1,400}\.[A-Za-z0-9_-]{1,100}$/;
+
 function isSensitiveKey(key: string): boolean {
   const words = key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -167,7 +174,8 @@ export function sanitizeEventData(data: any, maxDepth = 5, currentDepth = 0): an
       if (Object.prototype.hasOwnProperty.call(data, key)) {
         // Skip sensitive keys (whole-token match — see SENSITIVE_KEY_WORDS)
         if (isSensitiveKey(key)) {
-          continue;
+          const value = data[key];
+          if (!(key === IP_V4_TOKEN_KEY && typeof value === 'string' && IP_V4_TOKEN_SHAPE.test(value))) continue;
         }
 
         // Sanitize value recursively
