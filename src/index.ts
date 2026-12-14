@@ -16,6 +16,7 @@ import { AutoIdentifyManager } from './auto-identify';
 import { StripeSessionWatcher } from './stripe-session';
 import { applyRemoteConfig, type SdkRemoteConfig } from './config';
 import { shopifyCartId } from './shopify-cart';
+import { appClickSignalsEnabled, collectClickSignals, fetchIpV4Token, ipEchoUrl, IP_ECHO_TIMEOUT_MS } from './click-signals';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
 import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, isHandoffSourceApp } from './in-app-handoff';
@@ -793,12 +794,26 @@ class Datalyr {
     }
     if (!this.shouldTrack()) return;
 
-    // Fire the event with target platform info — attribution data is
-    // automatically merged by createEventPayload via getAttributionData()
-    this.track('$app_download_click', {
+    const clickProperties: EventProperties = {
       target_platform: options.targetPlatform,
       app_store_url: options.appStoreUrl,
-    });
+    };
+    // Click signals (click-signals.ts): only when the server's config turns
+    // `app_click_signals` on. Off: no request, no wait, same properties.
+    const remoteConfig = this.container?.getRemoteConfig();
+    if (appClickSignalsEnabled(remoteConfig) && this.config.privacyMode !== 'strict') {
+      clickProperties.click_signals = collectClickSignals();
+      const echoUrl = ipEchoUrl(this.config.clickSignalsEchoUrl, remoteConfig);
+      if (echoUrl) {
+        // Waits at most IP_ECHO_TIMEOUT_MS, then goes on without a token.
+        const token = await fetchIpV4Token(echoUrl, IP_ECHO_TIMEOUT_MS);
+        if (token && this.shouldTrack()) clickProperties.ip_v4_token = token;
+      }
+    }
+
+    // Fire the event with target platform info — attribution data is
+    // automatically merged by createEventPayload via getAttributionData()
+    this.track('$app_download_click', clickProperties);
 
     // AWAIT the flush before navigating away (M5). sendBeacon dispatches synchronously,
     // but on browsers WITHOUT sendBeacon forceFlush falls back to a keepalive fetch —

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- App-store click signals, off by default. When the server's config sets `app_click_signals: true` (and tracking is allowed and `privacyMode` is not `'strict'`), `trackAppDownloadClick` adds `click_signals` (`screen_w`, `screen_h`, `dpr`, `tz`, `tz_offset_min`, `language`, `languages`) to `$app_download_click`. With an IP echo URL configured (`clickSignalsEchoUrl` at init, or `app_click_signals_echo_url` from the server; https only) it also adds `ip_v4_token`, a server-signed token, and the redirect waits at most 800 ms for it. With the flag off nothing changes: same properties, no extra request, no added wait.
+
 ## 1.10.0
 
 Includes every change listed under 1.9.15, which was never published on its own.
