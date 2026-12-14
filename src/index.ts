@@ -800,8 +800,13 @@ class Datalyr {
     };
     // Click signals (click-signals.ts): only when the server's config turns
     // `app_click_signals` on. Off: no request, no wait, same properties.
+    // Also off under privacyMode 'strict' and enableFingerprinting: false.
     const remoteConfig = this.container?.getRemoteConfig();
-    if (appClickSignalsEnabled(remoteConfig) && this.config.privacyMode !== 'strict') {
+    if (
+      appClickSignalsEnabled(remoteConfig) &&
+      this.config.privacyMode !== 'strict' &&
+      this.config.enableFingerprinting !== false
+    ) {
       clickProperties.click_signals = collectClickSignals();
       const echoUrl = ipEchoUrl(this.config.clickSignalsEchoUrl, remoteConfig);
       if (echoUrl) {

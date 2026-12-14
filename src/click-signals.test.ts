@@ -143,7 +143,6 @@ describe('trackAppDownloadClick with click signals', () => {
     instance = sdk.createDatalyrInstance();
     instance.init({
       workspaceId: 'ws-click-signals',
-      enableFingerprinting: false,
       enablePerformanceTracking: false,
       enableContainer: false,
       trackPageViews: false,
@@ -250,6 +249,18 @@ describe('trackAppDownloadClick with click signals', () => {
       expect(row).not.toHaveProperty('click_signals');
       expect(row).not.toHaveProperty('ip_v4_token');
     }
+    expect(echoCalls()).toHaveLength(0);
+  });
+
+  test('on, enableFingerprinting false: same properties as before, no request', async () => {
+    const enqueue = await boot({ app_click_signals: true }, { clickSignalsEchoUrl: ECHO, enableFingerprinting: false });
+    const pending = instance.trackAppDownloadClick({ targetPlatform: 'ios', appStoreUrl: STORE });
+    const row = clickRow(enqueue)!;
+    expect(row.target_platform).toBe('ios');
+    expect(row.app_store_url).toBe(STORE);
+    expect(row).not.toHaveProperty('click_signals');
+    expect(row).not.toHaveProperty('ip_v4_token');
+    await pending;
     expect(echoCalls()).toHaveLength(0);
   });
 
