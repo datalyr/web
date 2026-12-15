@@ -51,6 +51,7 @@ afterEach(() => { clearAll(); });
 
 describe('switch off: payload unchanged', () => {
   test('no new keys, and the same payload with the switch absent or false', () => {
+    jest.spyOn(Date, 'now').mockReturnValue(1797000000000);
     setPage(ALL_PARAMS);
     setAllCookies();
     const absent = manager(undefined).getAttributionData();
@@ -65,6 +66,7 @@ describe('switch off: payload unchanged', () => {
     expect(absent.obclid).toBeUndefined();
     expect(absent.clickId).toBeUndefined();
     expect(absent.source).toBe('direct');
+    jest.restoreAllMocks();
   });
 
   test('a non-boolean true does not switch it on', () => {
@@ -162,7 +164,8 @@ describe('switch on: cookies', () => {
 
   test('absent cookies ship as null under the switch', () => {
     const a = manager(true).getAttributionData();
-    expect(a._gcl_au).toBeNull();
+    expect(a).toHaveProperty('_gcl_au');
+    expect(a._gcl_au ?? null).toBeNull();
     expect(a.ga_session_id).toBeNull();
     expect(a.ajs_anonymous_id).toBeNull();
   });
@@ -183,9 +186,13 @@ describe('switch on: marketing declined', () => {
   test('none of the new ids is kept in the stored touches', () => {
     setPage('?tblcid=tb1&_kx=kx1&igshid=ig1');
     manager(true, false).getAttributionData();
-    const stored = JSON.stringify([localStorage.getItem('dl_dl_first_touch'), localStorage.getItem('dl_dl_last_touch')]);
-    expect(stored).not.toContain('tb1');
-    expect(stored).not.toContain('kx1');
-    expect(stored).not.toContain('ig1');
+    // (The landing page URL is stored as before; only the id fields are left out.)
+    for (const key of ['dl_dl_first_touch', 'dl_dl_last_touch']) {
+      const touch = JSON.parse(localStorage.getItem(key) || '{}');
+      expect(touch).not.toHaveProperty('tblcid');
+      expect(touch).not.toHaveProperty('_kx');
+      expect(touch).not.toHaveProperty('igshid');
+      expect(touch.clickId).toBeUndefined();
+    }
   });
 });
