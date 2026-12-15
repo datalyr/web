@@ -1020,7 +1020,8 @@ export class EventQueue {
    * browser_send_log at a terminal unload: when no batch carried the armed log
    * (the queue was empty), beacon a body with no events and only the extra keys,
    * through the same endpoint. Ingest must treat an event-less batch as a no-op
-   * (server draft). Not while disabled or inside a 429 window. Never throws.
+   * (server draft); the body carries `workspace_id` at the top level, since it has
+   * no event to read it from. Not while disabled or inside a 429 window. Never throws.
    */
   beaconExtraOnly(): boolean {
     try {
@@ -1028,7 +1029,12 @@ export class EventQueue {
       if (typeof navigator === 'undefined' || !navigator.sendBeacon) return false;
       const extra = this.takeBatchExtra();
       if (!extra.send_log) return false;
-      const body = { events: [], batchId: generateUUID(), timestamp: new Date().toISOString(), ...extra };
+      // No events to carry the workspace: `workspace_id` (the events' key) at the top
+      // level, so ingest can attribute it on the direct path too.
+      const body = {
+        events: [], batchId: generateUUID(), timestamp: new Date().toISOString(),
+        workspace_id: this.config.workspaceId, ...extra,
+      };
       return navigator.sendBeacon(this.config.endpoint, new Blob([JSON.stringify(body)], { type: 'application/json' }));
     } catch {
       return false;

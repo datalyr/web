@@ -75,6 +75,7 @@ describe('EventQueue batch extra', () => {
       expect((navigator as any).sendBeacon).toHaveBeenCalledTimes(1);
       const body = JSON.parse(sent[sent.length - 1]);
       expect(body.events).toEqual([]);
+      expect(body.workspace_id).toBe('ws');
       expect(body.send_log).toEqual({ v: 1, destinations: { datalyr: { filtered: 2 } } });
     } finally {
       (global as any).Blob = OrigBlob;
