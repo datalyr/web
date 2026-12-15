@@ -88,7 +88,7 @@ export class EventQueue {
   // backlog itself keeps the plain-array format older scripts read.
   private droppedSinceLast = 0;
   // browser_send_log: extra top-level batch keys (see setBatchExtra). null = none.
-  private batchExtra: (() => { send_log?: Record<string, unknown> } | undefined) | null = null;
+  private batchExtra: (() => { send_log?: object } | undefined) | null = null;
   private DROPPED_KEY = 'dl_offline_dropped';
   // 1.9.15 (services-b-127): ids this tab delivered or dropped. The stored backlog is shared
   // by every tab of the origin, so each save merges with what is stored; these ids are left
@@ -1012,11 +1012,11 @@ export class EventQueue {
    * browser_send_log: a provider of extra top-level batch keys (`send_log`), asked
    * each time a batch body is built. null = none (the body is exactly as before).
    */
-  setBatchExtra(provider: (() => { send_log?: Record<string, unknown> } | undefined) | null): void {
+  setBatchExtra(provider: (() => { send_log?: object } | undefined) | null): void {
     this.batchExtra = provider;
   }
 
-  private takeBatchExtra(): { send_log?: Record<string, unknown> } {
+  private takeBatchExtra(): { send_log?: object } {
     if (!this.batchExtra) return {};
     try {
       const extra = this.batchExtra();
