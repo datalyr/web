@@ -34,6 +34,10 @@ interface RememberedFastPageView {
   els?: boolean;
   /** consent_tools was on. */
   ct?: boolean;
+  /** browser_bot_drop was on. */
+  bd?: boolean;
+  /** meta_pixel_watch was on. */
+  mw?: boolean;
 }
 
 function readRemembered(workspaceId: string, now: number): RememberedFastPageView | null {
@@ -74,6 +78,26 @@ export function consentToolsRemembered(workspaceId: string, now: number = Date.n
   }
 }
 
+/** True when the last config this browser saw (recently, same workspace) had browser_bot_drop on. */
+export function browserBotDropRemembered(workspaceId: string, now: number = Date.now()): boolean {
+  try {
+    const saved = readRemembered(workspaceId, now);
+    return !!saved && saved.bd === true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the last config this browser saw (recently, same workspace) had meta_pixel_watch on. */
+export function metaPixelWatchRemembered(workspaceId: string, now: number = Date.now()): boolean {
+  try {
+    const saved = readRemembered(workspaceId, now);
+    return !!saved && saved.mw === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The last known dashboard Do Not Track / GPC handling remembered with the switch
  * (true = honoured, false = not, undefined = the dashboard did not say).
@@ -103,9 +127,13 @@ export function rememberFastFirstPageView(
     const fpv = remote.fast_first_pageview === true && !strict;
     const els = remote.extra_link_signals === true;
     const ct = remote.consent_tools === true;
-    if (fpv || els || ct) {
+    const bd = remote.browser_bot_drop === true;
+    const mw = remote.meta_pixel_watch === true;
+    if (fpv || els || ct || bd || mw) {
       const value: RememberedFastPageView = { v: 1, ws: workspaceId, at: now, strict, fpv, els };
       if (ct) value.ct = true;
+      if (bd) value.bd = true;
+      if (mw) value.mw = true;
       if (typeof remote.respectDoNotTrack === 'boolean') value.dnt = remote.respectDoNotTrack;
       if (typeof remote.respectGlobalPrivacyControl === 'boolean') value.gpc = remote.respectGlobalPrivacyControl;
       storage.set(FAST_PAGEVIEW_KEY, value);

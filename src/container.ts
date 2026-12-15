@@ -8,6 +8,8 @@ import { sha256Hex } from './utils';
 import { DestinationPixelsLoader, destinationPrivacyOptOut, pixelIdFields } from './destination-pixels';
 import type { DestinationPixelPlatform, PixelLoadStatus } from './destination-pixels';
 import type { SdkRemoteConfig } from './config';
+import { asOwnMetaCall } from './meta-watch';
+import type { SendLogKind } from './send-log';
 
 // Meta Pixel reference, verified 2026-09-15:
 // https://developers.facebook.com/documentation/meta-pixel/reference
@@ -460,6 +462,7 @@ export class ContainerManager {
   private releasing: Promise<void> = Promise.resolve();
   /** consent_tools: custom-script triggers skipped while their rule (key `custom_scripts`) was not met. */
   private deferredScriptTriggers = new Set<string>();
+  private onSendLog?: (destination: string, kind: SendLogKind, n?: number) => void;
 
   constructor(options: {
     workspaceId: string;
@@ -473,6 +476,8 @@ export class ContainerManager {
     sdkVersion?: string;
     /** consent_tools: whether a destination key's consent rule is met now. */
     destinationGate?: (destination: string) => boolean;
+    /** browser_send_log: count hook (destination key, what happened, how many). */
+    onSendLog?: (destination: string, kind: SendLogKind, n?: number) => void;
   }) {
     this.workspaceId = options.workspaceId;
     // Container scripts use the same endpoint as tracking (ingest)
@@ -482,6 +487,7 @@ export class ContainerManager {
     this.canForward = options.canForward;
     this.onRemoteConfig = options.onRemoteConfig;
     this.destinationGate = options.destinationGate;
+    this.onSendLog = options.onSendLog;
     this.platform = options.platform;
     this.destinationPixels = new DestinationPixelsLoader(options.sdkVersion || 'latest');
 
@@ -1017,9 +1023,10 @@ export class ContainerManager {
   /** Keep an event for destinations whose rule is not met yet (capped per destination). */
   private holdEvent(destinations: string[], event: HeldPixelEvent['event']): void {
     const now = Date.now();
-    this.heldEvents = this.heldEvents.filter((held) => now - held.at <= HELD_EVENT_MAX_AGE_MS && held.destinations.size > 0);
+    this.heldEvents = this.dropExpired(this.heldEvents.filter((held) => held.destinations.size > 0), now);
     const room = destinations.filter((key) =>
       this.heldEvents.filter((held) => held.destinations.has(key)).length < MAX_HELD_EVENTS_PER_DESTINATION);
+    for (const key of destinations) this.countSend(key, room.includes(key) ? 'held_consent' : 'filtered');
     if (room.length === 0) return;
     this.heldEvents.push({ at: now, destinations: new Set(room), event });
     this.log('Pixel event held for consent:', event.name, room);
@@ -1051,8 +1058,7 @@ export class ContainerManager {
       this.deferredScriptTriggers.clear();
       for (const trigger of triggers) this.loadScriptsByTrigger(trigger);
     }
-    const now = Date.now();
-    this.heldEvents = this.heldEvents.filter((held) => now - held.at <= HELD_EVENT_MAX_AGE_MS);
+    this.heldEvents = this.dropExpired(this.heldEvents, Date.now());
     for (const held of [...this.heldEvents]) {
       const open = [...held.destinations].filter((key) => this.gateOpen(key));
       if (open.length === 0) continue;
@@ -1069,7 +1075,22 @@ export class ContainerManager {
    * waiting load on the next releaseHeldDestinations() under today's gates.
    */
   dropHeldEvents(): void {
+    for (const held of this.heldEvents) for (const key of held.destinations) this.countSend(key, 'filtered');
     this.heldEvents = [];
+  }
+
+  /** Held events past the age limit leave the hold (counted as filtered). */
+  private dropExpired(events: HeldPixelEvent[], now: number): HeldPixelEvent[] {
+    return events.filter((held) => {
+      if (now - held.at <= HELD_EVENT_MAX_AGE_MS) return true;
+      for (const key of held.destinations) this.countSend(key, 'filtered');
+      return false;
+    });
+  }
+
+  /** browser_send_log hook; never throws. */
+  private countSend(destination: string, kind: SendLogKind, n = 1): void {
+    try { this.onSendLog?.(destination, kind, n); } catch { /* counting only */ }
   }
 
   /** Destinations currently waiting for consent (for tests and the send log). */
@@ -1542,13 +1563,14 @@ export class ContainerManager {
         // window.fbq, including ones (a Shopify app's) that never get our CAPI copy.
         const method = META_STANDARD_EVENTS.has(metaEvent) ? 'trackSingle' : 'trackSingleCustom';
         // Keep the same event name and ID as CAPI for deduplication.
-        const send = (fbq: any) => {
+        // asOwnMetaCall: meta_pixel_watch does not count DATALYR's own calls.
+        const send = (fbq: any) => asOwnMetaCall(() => {
           if (eventId) {
             fbq(method, pixelId, metaEvent, sanitizedProperties, { eventID: eventId });
           } else {
             fbq(method, pixelId, metaEvent, sanitizedProperties);
           }
-        };
+        });
         if (this.companion.meta) {
           // Shopify's Facebook & Instagram app owns the pixel and sends PageView itself.
           if (metaEvent !== 'PageView') {
@@ -1657,6 +1679,7 @@ export class ContainerManager {
         { ids, data: destinationData }));
     }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
+    if (this.onSendLog) for (const platform of delivered) this.countSend(platform, 'sent');
     return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin'].filter((platform) => delivered.has(platform));
   }
 

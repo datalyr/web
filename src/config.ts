@@ -55,6 +55,13 @@ export interface SdkRemoteConfig {
   // With consent_tools: per destination key ('meta', 'google', 'tiktok', ...) the
   // consent a destination needs: 'off' | 'analytics' | 'marketing' (default) | 'strict'.
   consent_rules?: Record<string, string>;
+  // Switches (dashboard feature flags), not folded into DatalyrConfig; anything but `true` = off.
+  // browser_bot_drop: events from an automated browser are not sent (browser-bots.ts).
+  browser_bot_drop?: boolean;
+  // meta_pixel_watch: count other tools' Meta pixel calls, detect only (meta-watch.ts).
+  meta_pixel_watch?: boolean;
+  // browser_send_log: per-destination counts once per page on a batch body (send-log.ts).
+  browser_send_log?: boolean;
 }
 
 /** Keys the remote config is allowed to fill on DatalyrConfig. */

@@ -24,7 +24,10 @@ import {
   replayEarlyCall,
   type EarlyCall,
 } from './early-queue';
-import { consentToolsRemembered, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { browserBotDropRemembered, metaPixelWatchRemembered, consentToolsRemembered, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { isAutomatedBrowser } from './browser-bots';
+import { MetaPixelWatch } from './meta-watch';
+import { SendLog } from './send-log';
 import { consentRuleMet, effectivePurpose, parseConsentRules, watchConsentTools, type ConsentPurposes, type ConsentRule, type DetectedConsent } from './consent-tools';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
@@ -173,6 +176,12 @@ class Datalyr {
   private consentRules: Record<string, ConsentRule> = {};
   private detectedConsent: DetectedConsent = {};
   private consentWatch: { stop: () => void; waiting: () => boolean } | null = null;
+  // browser_bot_drop (remote switch): events from an automated browser are not sent.
+  private botDrop = false;
+  // meta_pixel_watch (remote switch): counts other tools' Meta pixel calls (detect only).
+  private metaWatch: MetaPixelWatch | null = null;
+  // browser_send_log (remote switch): per-destination counts for this page (send-log.ts).
+  private sendLog: SendLog | null = null;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured (Issue #14)
@@ -302,6 +311,9 @@ class Datalyr {
     // consent_tools remembered from a recent config (same store): read the banner
     // before the queue gate below and before any first page view.
     if (consentToolsRemembered(this.config.workspaceId)) this.setConsentTools(true, undefined);
+    // browser_bot_drop / meta_pixel_watch remembered (same store): in force for the first page view.
+    this.botDrop = browserBotDropRemembered(this.config.workspaceId);
+    if (metaPixelWatchRemembered(this.config.workspaceId)) this.setMetaPixelWatch(true);
     this.attribution = new AttributionManager({
       attributionWindow: this.config.attributionWindow,
       trackedParams: this.config.trackedParams,
@@ -756,6 +768,8 @@ class Datalyr {
       platform: this.config.platform,
       sdkVersion: SDK_VERSION,
       canForward: () => this.shouldTrack(false) && this.consentAllowsMarketing(false) && this.config.privacyMode !== 'strict',
+      // browser_send_log: per-destination counts (no-op while the switch is off).
+      onSendLog: (destination, kind, n) => this.sendLog?.count(destination, kind, n),
       // consent_tools: each destination's rule (consent_rules) against the effective consent. Off = always met.
       // A supported banner on the page that has not answered yet: marketing is
       // not met until it answers (bounded by the poll cap). Includes custom scripts.
@@ -770,6 +784,9 @@ class Datalyr {
         rememberFastFirstPageView(this.config.workspaceId, remote);
         this.extraLinkSignals = remote?.extra_link_signals === true;
         this.setConsentTools(remote?.consent_tools === true, remote?.consent_rules);
+        this.botDrop = remote?.browser_bot_drop === true;
+        this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
+        this.setBrowserSendLog(remote?.browser_send_log === true);
         // Switch on now but not at the landing capture: add the landing URL's ids to this visit.
         if (this.extraLinkSignals && this.shouldTrack()) this.attribution?.applyLateExtraLinkSignals();
         if (this.config.privacyMode === 'strict') this.config.autoIdentify = false;
@@ -819,6 +836,11 @@ class Datalyr {
       return;
     }
     if (!this.shouldTrack()) return;
+    // browser_bot_drop: an automated browser (webdriver, headless, known crawler) sends nothing.
+    if (this.botDrop && isAutomatedBrowser()) {
+      this.sendLog?.count('datalyr', 'filtered');
+      return;
+    }
 
     try {
       // PRIVACY: Heavy fingerprinting removed - using minimal fingerprinting only
@@ -848,6 +870,7 @@ class Datalyr {
 
       // Queue event
       this.queue.enqueue(payload);
+      this.sendLog?.count('datalyr', 'sent');
 
       // Session replay: the event name and money/product ids only (no other properties).
       this.replay?.event('track', replayTrackPayload(eventName, properties));
@@ -2591,6 +2614,43 @@ class Datalyr {
     }
   }
 
+  /** meta_pixel_watch on / off. Detect only: never blocks or alters a call. */
+  private setMetaPixelWatch(on: boolean): void {
+    try {
+      if (on && !this.metaWatch) {
+        this.metaWatch = new MetaPixelWatch();
+        this.metaWatch.start();
+      } else if (!on && this.metaWatch) {
+        this.metaWatch.stop();
+        this.metaWatch = null;
+      }
+    } catch (error) {
+      this.log('Meta pixel watch skipped:', error);
+    }
+  }
+
+  /** browser_send_log on / off: counts ride once per page on a batch body as `send_log`. */
+  private setBrowserSendLog(on: boolean): void {
+    if (on && !this.sendLog) {
+      this.sendLog = new SendLog(() => this.metaWatch?.snapshot() ?? {});
+      this.queue?.setBatchExtra(() => {
+        const log = this.sendLog?.take();
+        return log ? { send_log: log } : undefined;
+      });
+    } else if (!on && this.sendLog) {
+      this.sendLog = null;
+      this.queue?.setBatchExtra(null);
+    }
+  }
+
+  /**
+   * meta_pixel_watch: Meta pixel calls other tools on this page made, per Meta
+   * event name (empty while the switch is off). Detect only.
+   */
+  getMetaPixelWatch(): Record<string, number> {
+    return this.metaWatch?.snapshot() ?? {};
+  }
+
   /**
    * The detected consent changed (banner answer, or the switch turned off).
    * Same steps as a Shopify consent change: grant starts what was held (queue,
@@ -3195,11 +3255,12 @@ class Datalyr {
     // non-terminal path (response-checked fetch drain that never erases the backlog).
     // The Shopify cart report goes first so the flush carries it (leaving for
     // checkout is when a widget-created cart is last seen).
-    this.unloadHandler = () => { this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.queue.forceFlush(true); };
+    this.unloadHandler = () => { this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.sendLog?.arm(); this.queue.forceFlush(true); };
     this.visibilityHandler = () => {
       if (document.visibilityState === 'hidden') {
         this.sendPendingShopifyView();
         this.reportShopifyCartFromCookie();
+        this.sendLog?.arm();
         this.queue.forceFlush(false);
       }
     };
@@ -3452,6 +3513,10 @@ class Datalyr {
     this.consentTools = false;
     this.consentRules = {};
     this.detectedConsent = {};
+    this.botDrop = false;
+    this.metaWatch?.stop();
+    this.metaWatch = null;
+    this.sendLog = null;
     this.initialized = false;
 
     this.log('SDK destroyed');

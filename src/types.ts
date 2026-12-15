@@ -355,6 +355,8 @@ export interface IngestBatchPayload {
   timestamp: string;
   /** 1.9.15: events this browser dropped since its last delivered batch (omitted when 0). */
   dropped_since_last?: number;
+  /** browser_send_log: per-destination counts for one page, at most once per page (send-log.ts). Not an event. */
+  send_log?: Record<string, unknown>;
 }
 
 // Network status
