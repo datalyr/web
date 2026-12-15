@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Releases are published from CI (`.github/workflows/publish.yml`, see RELEASING.md): the version must match `package.json` and have a changelog section, CI must have passed on the commit, and the tag and GitHub release are created with it. No change to the SDK itself.
+
 ## 1.10.0
 
 Includes every change listed under 1.9.15, which was never published on its own.
