@@ -25,7 +25,7 @@ function calls(): unknown[][] {
 /** Raw: gtag.js acts only on `arguments` entries, so ours must be exactly that (never normalised here). */
 const isArguments = (entry: unknown) => Object.prototype.toString.call(entry) === '[object Arguments]';
 const rawOurs = () => ((window as any).dataLayer as unknown[]).filter((entry: any) =>
-  (entry?.[0] === 'config' && entry?.[1] === MID) || (entry?.[0] === 'event' && entry?.[1] === 'purchase'));
+  (entry?.[0] === 'config' && entry?.[1] === MID) || (entry?.[0] === 'event' && entry?.[1] === 'purchase' && entry?.[2]?.send_to === MID));
 const purchases = () => calls().filter((call) => call[0] === 'event' && call[1] === 'purchase');
 const gtagScripts = () => Array.from(document.querySelectorAll('script')).map((s) => s.src).filter((src) => src.startsWith(GA4_GTAG_SCRIPT));
 
