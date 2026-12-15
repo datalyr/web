@@ -16,7 +16,7 @@ import { MICROSOFT_UET_SCRIPT, microsoftEventParameters, microsoftTagOnPage } fr
 const PARITY_BYTES = readFileSync(`${__dirname}/pixels/__fixtures__/microsoft-event-id-parity.json`);
 const PARITY = JSON.parse(PARITY_BYTES.toString('utf8'));
 /** The same constant sits in datalyr/datalyr infra/cloudflare/postback/tests/microsoft.test.js. */
-const PARITY_SHA256 = 'a8720b3ae29e7fcc71016c4bb14463ef357475316c414aae1e254fac4e85dd5e';
+const PARITY_SHA256 = '26917facc0d0c9cf952cd72593d495c41380b8aa7ed11f227f1938622ede16b8';
 const TAG: string = PARITY.tag_id;
 
 /** Every call the UET object received (bat.js replays the queue into it). */
