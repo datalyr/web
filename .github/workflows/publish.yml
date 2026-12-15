@@ -1,0 +1,109 @@
+name: Publish
+
+# Publishes @datalyr/web to npm from CI, then tags the commit and creates the
+# GitHub release, so every npm version has a matching tag. Started by hand
+# only (Actions > Publish > Run workflow, on main). See RELEASING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish; must equal package.json "version" (for example 1.11.0)
+        required: true
+        type: string
+
+# One publish at a time; a second dispatch waits instead of racing.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: write # push the tag, create the release
+  id-token: write # npm provenance
+  actions: read # read the CI runs for this commit
+  checks: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # NPM_TOKEN lives in this environment, which only main may deploy to, so a
+    # branch with an edited copy of this workflow cannot reach the token.
+    environment: npm-publish
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - name: Refuse unless dispatched from main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this from main (got $GITHUB_REF)."
+            exit 1
+          fi
+
+      - name: Refuse unless the version matches package.json
+        run: node scripts/release-check.js version "$VERSION"
+
+      - name: Refuse if tag v<version> already exists
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::Tag v$VERSION already exists locally."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+            echo "::error::Tag v$VERSION already exists on origin."
+            exit 1
+          fi
+
+      - name: Refuse if npm already has this version
+        run: |
+          set -euo pipefail
+          NAME="$(node -p "require('./package.json').name")"
+          if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "::error::$NAME@$VERSION is already on npm. See RELEASING.md (tag only)."
+            exit 1
+          fi
+
+      - name: Refuse unless CHANGELOG.md has a section for this version
+        run: node scripts/release-check.js changelog "$VERSION" "$RUNNER_TEMP/release-notes.md"
+
+      - name: Refuse unless CI passed on this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&per_page=100" \
+            | node scripts/release-check.js ci "$SHA"
+
+      - run: npm ci
+      - run: npm test -- --ci
+      - run: npm run build
+      - name: Bundle guard
+        run: npm run build:check:dist
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
+
+      - name: Tag the commit and create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git tag "v$VERSION" "$SHA"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$VERSION"
+          gh release create "v$VERSION" --verify-tag --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

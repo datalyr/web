@@ -30,6 +30,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test -- --ci
+      - run: node --test scripts/*.test.js
       - run: npm run build
       # The deployable dl.js bundles live in datalyr/datalyr; here the check
       # covers this package's freshly built dist/.
