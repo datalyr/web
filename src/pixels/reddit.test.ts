@@ -146,7 +146,8 @@ describe('Reddit Pixel: sending', () => {
     expect(pixel.isCompanion()).toBe(true);
   });
 
-  test('parameters: a currency the server rejects sends nothing', () => {
-    expect(redditTrackParameters({ currency: 'euro' }, { purchase: false, sendValue: false, conversionId: 'e' })).toBeNull();
+  test('parameters: a value with a currency the server rejects sends nothing; without a value the currency is not read', () => {
+    expect(redditTrackParameters({ value: 5, currency: 'euro' }, { purchase: false, sendValue: true, conversionId: 'e' })).toBeNull();
+    expect(redditTrackParameters({ currency: 'euro' }, { purchase: false, sendValue: false, conversionId: 'e' })).toEqual({ conversionId: 'e' });
   });
 });

@@ -84,17 +84,18 @@ export function redditConversionId(eventId: unknown): string | undefined {
 
 /**
  * The parameters of one rdt('track') call, or null when the event must not be
- * sent: a currency the sender would reject, or a Purchase weaker than the
+ * sent: a value with a currency the sender would reject, or a Purchase weaker than the
  * server copy. Never personal data.
  */
 export function redditTrackParameters(properties: any, { purchase, sendValue, conversionId, ruleCurrency, customEventName, data }:
   { purchase: boolean; sendValue: boolean; conversionId: string; ruleCurrency?: unknown; customEventName?: string | null; data?: unknown }): Record<string, unknown> | null {
   const props = properties && typeof properties === 'object' ? properties : {};
   const source = data && typeof data === 'object' ? data : props;
-  const currency = serverCurrency(source, ruleCurrency);
-  if (!currency) return null;
   const raw = sendValue ? serverEventValue(source) : undefined;
   const value = raw !== undefined && raw >= 0 ? round2(raw) : undefined;
+  // The currency rides only with a value, as on the server: no value, no currency check.
+  const currency = value !== undefined ? serverCurrency(source, ruleCurrency) : undefined;
+  if (value !== undefined && !currency) return null;
   if (purchase && !(value !== undefined && value > 0)) return null;
   const items = Math.round(xContents(props).reduce((sum, item) => sum + (Number(item.num_items) || 0), 0));
   const out: Record<string, unknown> = { conversionId };
