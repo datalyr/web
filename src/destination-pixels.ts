@@ -13,6 +13,7 @@
  * module's. Keep it small: it ships to every visitor of every site.
  */
 import { isDoNotTrackEnabled, isGlobalPrivacyControlEnabled } from './utils';
+import { appendScriptWithFallback, moduleBase } from './first-party';
 
 export const PIXELS_MODULE_BASE = 'https://track.datalyr.com';
 export const PIXELS_GLOBAL = 'DatalyrPixels';
@@ -108,9 +109,9 @@ export interface DestinationPixelsModule {
 }
 
 /** Versioned, immutable module URL. */
-export function pixelsModuleUrl(sdkVersion: string): string {
+export function pixelsModuleUrl(sdkVersion: string, base: string = PIXELS_MODULE_BASE): string {
   const version = /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/i.test(sdkVersion) ? sdkVersion : 'latest';
-  return `${PIXELS_MODULE_BASE}/dl.pixels.${version}.js`;
+  return `${base}/dl.pixels.${version}.js`;
 }
 
 /**
@@ -167,15 +168,16 @@ export class DestinationPixelsLoader {
         resolve(registeredPixelsModule());
       };
       try {
-        const script = document.createElement('script');
-        script.src = pixelsModuleUrl(this.sdkVersion);
-        script.async = true;
-        script.dataset.datalyrPixel = 'module';
-        // No crossOrigin, as for the replay module (no ACAO on track.datalyr.com).
-        script.onload = done;
-        script.onerror = done; // blocked (CSP, ad blocker, 404): no pixel, never retried
+        // first_party_modules: from the customer's own domain when dl.js came from it,
+        // falling back once to track.datalyr.com. Off = track.datalyr.com only, as before.
+        const primary = pixelsModuleUrl(this.sdkVersion, moduleBase(PIXELS_MODULE_BASE));
+        const fallback = pixelsModuleUrl(this.sdkVersion);
         timer = setTimeout(done, this.timeoutMs);
-        (document.head || document.documentElement).appendChild(script);
+        appendScriptWithFallback(primary, primary === fallback ? null : fallback, (script) => {
+          script.async = true;
+          script.dataset.datalyrPixel = 'module';
+          // No crossOrigin, as for the replay module (no ACAO on track.datalyr.com).
+        }, { onload: done, onerror: done }); // blocked (CSP, ad blocker, 404): no pixel, never retried
       } catch {
         resolve(null);
       }

@@ -28,6 +28,7 @@ import { browserBotDropRemembered, metaPixelWatchRemembered, consentToolsRemembe
 import { isAutomatedBrowser } from './browser-bots';
 import { MetaPixelWatch } from './meta-watch';
 import { SendLog } from './send-log';
+import { setFirstPartySwitches } from './first-party';
 import { consentRuleMet, effectivePurpose, parseConsentRules, watchConsentTools, type ConsentPurposes, type ConsentRule, type DetectedConsent } from './consent-tools';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
@@ -794,6 +795,8 @@ class Datalyr {
         this.botDrop = remote?.browser_bot_drop === true;
         this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
         this.setBrowserSendLog(remote?.browser_send_log === true);
+        // first_party_modules / google_tag_gateway: decided before any module or gtag.js loads.
+        setFirstPartySwitches(remote);
         // Switch on now but not at the landing capture: add the landing URL's ids to this visit.
         if (this.extraLinkSignals && this.shouldTrack()) this.attribution?.applyLateExtraLinkSignals();
         if (this.config.privacyMode === 'strict') this.config.autoIdentify = false;
@@ -3524,6 +3527,7 @@ class Datalyr {
     this.metaWatch?.stop();
     this.metaWatch = null;
     this.sendLog = null;
+    setFirstPartySwitches(null);
     this.initialized = false;
 
     this.log('SDK destroyed');
