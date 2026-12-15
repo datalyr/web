@@ -38,12 +38,12 @@ describe('Reddit Pixel: parity with the server sender (shared cases file)', () =
   test('the pinned copy (same sha256 in datalyr/datalyr)', () => {
     expect(createHash('sha256').update(readFileSync(PARITY_FILE)).digest('hex')).toBe(PARITY_SHA256);
   });
-  test.each(PARITY.conversion_ids.map((c: any) => [c.name, c]))('conversionId: %s', (_name, c: any) => {
+  test.each(PARITY.conversion_ids.map((c: any) => [c.name, c]) as Array<[string, any]>)('conversionId: %s', (_name: string, c: any) => {
     expect(redditConversionId(c.event_id) ?? null).toBe(c.browser_conversion_id);
     // Whenever the pixel sends an id, it is the server's.
     if (c.browser_conversion_id !== null) expect(c.browser_conversion_id).toBe(c.conversion_id);
   });
-  test.each(PARITY.event_types.map((c: any) => [JSON.stringify(c.rule_event), c]))('event: %s', (_name, c: any) => {
+  test.each(PARITY.event_types.map((c: any) => [JSON.stringify(c.rule_event), c]) as Array<[string, any]>)('event: %s', (_name: string, c: any) => {
     expect(redditEvent(c.rule_event)).toEqual(c.browser_event);
   });
 });
