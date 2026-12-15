@@ -8,6 +8,8 @@ import { sha256Hex } from './utils';
 import { DestinationPixelsLoader, destinationPrivacyOptOut, pixelIdFields } from './destination-pixels';
 import type { DestinationPixelPlatform, PixelLoadStatus } from './destination-pixels';
 import type { SdkRemoteConfig } from './config';
+import { googleConversionAccounts, googleConversionParams } from './google-conversion';
+import type { GoogleConversionConfig } from './google-conversion';
 
 // Meta Pixel reference, verified 2026-09-15:
 // https://developers.facebook.com/documentation/meta-pixel/reference
@@ -345,6 +347,9 @@ export interface PixelConfig {
     enabled: boolean;
     tag_id: string;
     enhanced_conversions?: boolean;
+    /** Present only while ingest's google_browser_conversion_id flag is on and a
+     *  website Google rule has a browser conversion target (./google-conversion). */
+    conversions?: GoogleConversionConfig;
   };
   tiktok?: {
     enabled: boolean;
@@ -1260,6 +1265,13 @@ export class ContainerManager {
       gtag('config', config.tag_id, {
         allow_enhanced_conversions: config.enhanced_conversions !== false
       });
+      // Google Ads accounts the browser conversions report to (only with
+      // `conversions` in the config): each needs its own config on the page.
+      for (const account of googleConversionAccounts(config.conversions)) {
+        if (account !== config.tag_id) {
+          gtag('config', account, { allow_enhanced_conversions: config.enhanced_conversions !== false });
+        }
+      }
       
       this.log('Google Tag initialized:', config.tag_id);
     } catch (error) {
@@ -1435,6 +1447,11 @@ export class ContainerManager {
         } else if (host.gtag) {
           host.gtag('event', sanitizedEventName, sanitizedProperties);
           delivered.add('google');
+          // The Google Ads conversion with the server upload's transaction id
+          // (./google-conversion). Only for events a server sender mirrors.
+          const conversion = options.destinationPixels === false ? null
+            : googleConversionParams(pixels.google.conversions, { name: eventName, data: destinationData, eventId });
+          if (conversion) host.gtag('event', 'conversion', conversion);
         }
       } catch (error) {
         this.log('Error tracking Google Tag event:', error);
