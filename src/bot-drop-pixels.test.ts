@@ -43,6 +43,16 @@ describe('bot drop: no pixel page views', () => {
     expect((window as any).fbq.mock.calls.filter((c: unknown[]) => c[0] === 'trackSingle')).toHaveLength(0);
   });
 
+  test('dropped bot: the X pixel (twq config page view on load) is never loaded', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ scripts: [], pixels: { x: { enabled: true, pixel_id: 'x1' } } }) }) as unknown as typeof fetch;
+    manager = new ContainerManager({ workspaceId: 'ws', droppedBot: () => true });
+    const moduleGet = jest.spyOn((manager as any).destinationPixels, 'get');
+    await manager.init();
+    expect(await (manager as any).startDestinationPixel('x', { enabled: true, pixel_id: 'x1' })).toBe('blocked');
+    expect(moduleGet).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('script[src*="dl.pixels"]')).toHaveLength(0);
+  });
+
   test('not a bot (or switch off): as today', async () => {
     respond();
     manager = new ContainerManager({ workspaceId: 'ws', droppedBot: () => false });

@@ -312,6 +312,11 @@ class Datalyr {
     // before the queue gate below and before any first page view.
     if (consentToolsRemembered(this.config.workspaceId)) this.setConsentTools(true, undefined);
     // browser_bot_drop / meta_pixel_watch remembered (same store): in force for the first page view.
+    // Remembered so the check (local: webdriver / user agent) is in force before the
+    // config arrives; no pixel (X's twq config page view included) loads before
+    // the config anyway. Not covered: the very first load before the switch was
+    // ever seen on this browser (nothing remembered yet) sends as today until the
+    // config arrives; pixel loads still wait for that config, which sets the switch.
     this.botDrop = browserBotDropRemembered(this.config.workspaceId);
     if (metaPixelWatchRemembered(this.config.workspaceId)) this.setMetaPixelWatch(true);
     this.attribution = new AttributionManager({
