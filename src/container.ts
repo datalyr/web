@@ -397,7 +397,17 @@ export interface PixelConfig {
    *  the platform's event name, from active website rules. */
   pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
   reddit?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
-  microsoft?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
+  /** Present only while the Microsoft destination gate is on (ingest
+   *  microsoft-pixel.js, OFF) for an active microsoft-ads connection. The UET
+   *  tag lives in dl.pixels.<v>.js. */
+  microsoft?: {
+    enabled: boolean;
+    tag_id: string;
+    /** DATALYR event name → the UET event action the server sends as eventName. */
+    events?: Record<string, string>;
+    values?: string[];
+    currencies?: Record<string, string>;
+  };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
   snapchat?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
 }
@@ -965,6 +975,10 @@ export class ContainerManager {
     if (this.pixels.linkedin?.enabled === true && this.pixels.linkedin.partner_id) {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
+    // The Microsoft UET tag: same module, same gates; push('pageLoad') counts the page view.
+    if (this.pixels.microsoft?.enabled === true && this.pixels.microsoft.tag_id) {
+      this.startDestinationPixel('microsoft', this.pixels.microsoft);
+    }
   }
 
   /** Marketing consent (the container gate) and no DNT / GPC / US opt-out. */
@@ -1365,7 +1379,7 @@ export class ContainerManager {
     // Authorization is request-scoped, never a positive cached decision. Do not
     // execute newly returned scripts or initialize a new destination here.
     const pixels: PixelConfig = { whop: initialized.whop };
-    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin'] as const;
+    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'microsoft'] as const;
     if (platforms.some(platform => initialized[platform]?.enabled === true)) {
       try {
         const data = await this.readConfiguration('pixel_forwarding');
@@ -1374,7 +1388,7 @@ export class ContainerManager {
           const prior = initialized[platform];
           const current = data?.pixels?.[platform];
           const id = platform === 'google' ? 'tag_id' : platform === 'applovin' ? 'event_key'
-            : platform === 'linkedin' ? 'partner_id' : 'pixel_id';
+            : platform === 'linkedin' ? 'partner_id' : platform === 'microsoft' ? 'tag_id' : 'pixel_id';
           if (prior?.enabled === true && current?.enabled === true
             && typeof current[id] === 'string' && current[id].length > 0
             && current[id] === (prior as any)[id]) {
@@ -1521,8 +1535,14 @@ export class ContainerManager {
       mirror('linkedin', this.trackToDestinationPixel('linkedin', pixels.linkedin, eventName, destinationProperties, eventId,
         { ids, data: destinationData }));
     }
+    // Microsoft: conversions only (push('pageLoad') already counted the page
+    // view), each with event_id = the eventId the Conversions API sender sends.
+    if (destinations && pixels?.microsoft?.enabled === true && !isPageEvent(eventName)) {
+      mirror('microsoft', this.trackToDestinationPixel('microsoft', pixels.microsoft, eventName, destinationProperties, eventId,
+        { ids, data: destinationData }));
+    }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
-    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin'].filter((platform) => delivered.has(platform));
+    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'microsoft'].filter((platform) => delivered.has(platform));
   }
 
   /**

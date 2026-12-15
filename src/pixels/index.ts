@@ -14,6 +14,7 @@ import type { DestinationPixelsModule, PixelEvent, PixelLoadContext, PixelLoadSt
 import { AppLovinPixel } from './applovin';
 import { XPixel } from './x';
 import { LinkedInInsightTag } from './linkedin';
+import { MicrosoftUetTag } from './microsoft';
 
 interface Platform {
   load(config: any, ctx: PixelLoadContext): Promise<PixelLoadStatus>;
@@ -22,7 +23,7 @@ interface Platform {
 
 export function createPixelsModule(): DestinationPixelsModule & { platforms: Record<string, Platform>; pixels_version: string } {
   const platforms: Record<string, Platform> = {
-    applovin: new AppLovinPixel(), x: new XPixel(), linkedin: new LinkedInInsightTag(),
+    applovin: new AppLovinPixel(), x: new XPixel(), linkedin: new LinkedInInsightTag(), microsoft: new MicrosoftUetTag(),
   };
   return {
     api: PIXELS_API,
