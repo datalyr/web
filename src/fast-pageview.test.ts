@@ -163,11 +163,12 @@ describe('switch remembered on', () => {
     expect(pageviews(enqueue)).toBe(0);
   });
 
-  test('privacy mode strict at init: no early page view', async () => {
+  test('privacy mode strict at init: no container to wait for, the page view goes as today', async () => {
     mockNetwork({ fast_first_pageview: true });
     const enqueue = boot({ ...baseConfig, privacyMode: 'strict' });
     await settle();
-    expect(pageviews(enqueue)).toBe(0);
+    expect(pageviews(enqueue)).toBe(1);
+    expect((global.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes('/container-scripts'))).toBe(false);
   });
 
   test('a Shopify storefront keeps the consent wait', async () => {
