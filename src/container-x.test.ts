@@ -119,7 +119,6 @@ describe('X Pixel: loading and gating', () => {
       pinterest: { enabled: true, tag_id: '2612345678901', events: { purchase: 'checkout' } },
       reddit: { enabled: true, pixel_id: 't2_abc', events: { purchase: 'Purchase' } },
       microsoft: { enabled: true, tag_id: '12345678', events: { purchase: 'purchase' } },
-      ga4: { enabled: true, measurement_id: 'G-ABC123', events: { purchase: 'purchase' } },
       snapchat: { enabled: true, pixel_id: 'abc-123', events: { purchase: 'PURCHASE' } },
     };
     respond({ ...x(), ...pending });
@@ -135,7 +134,6 @@ describe('X Pixel: loading and gating', () => {
       pinterest: { enabled: true, tag_id: '2612345678901' },
       reddit: { enabled: true, pixel_id: 't2_abc' },
       microsoft: { enabled: true, tag_id: '12345678' },
-      ga4: { enabled: true, measurement_id: 'G-ABC123' },
       snapchat: { enabled: true, pixel_id: 'abc-123' },
     });
     manager = new ContainerManager({ workspaceId: 'ws', sdkVersion: '1.9.10' });
