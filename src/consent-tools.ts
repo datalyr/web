@@ -286,7 +286,9 @@ export function detectConsent(
       sources.add(google.name);
     }
   }
-  if (sources.size > 0) out.source = [...sources].join(',');
+  // Banners in their list order, then Google consent mode.
+  const ordered = [...read.map((r) => r.name), google.name].filter((name) => sources.has(name));
+  if (ordered.length > 0) out.source = ordered.join(',');
   return out;
 }
 
