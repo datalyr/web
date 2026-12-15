@@ -23,9 +23,13 @@ const TAG: string = PARITY.tag_id;
 let uetCalls: unknown[][] = [];
 class FakeUET {
   ti: string;
-  constructor(options: { ti: string; q: unknown[][] }) {
+  constructor(options: { ti: string; q: unknown[] }) {
     this.ti = options.ti;
-    for (const args of Array.from(options.q || [])) uetCalls.push(Array.from(args as unknown[]));
+    // The UET queue is flat, as on Microsoft's own snippet: push('event', action, params) adds three items.
+    const q = Array.from(options.q || []);
+    for (let i = 0; i < q.length; i++) {
+      if (q[i] === 'event') { uetCalls.push(q.slice(i, i + 3)); i += 2; } else uetCalls.push([q[i]]);
+    }
   }
   push(...args: unknown[]): void { uetCalls.push(args); }
 }
