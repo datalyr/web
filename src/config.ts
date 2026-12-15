@@ -46,6 +46,9 @@ export interface SdkRemoteConfig {
   // for this config. Not folded into DatalyrConfig; remembered for the next
   // page load by fast-pageview.ts. Anything but `true` = off.
   fast_first_pageview?: boolean;
+  // Switch (dashboard feature flag): capture more click ids and platform cookies
+  // (attribution.ts EXTRA_*). Not folded into DatalyrConfig. Anything but `true` = off.
+  extra_link_signals?: boolean;
 }
 
 /** Keys the remote config is allowed to fill on DatalyrConfig. */

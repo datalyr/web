@@ -109,7 +109,35 @@ export class AttributionManager {
   private MARKETING_COOKIES = [
     '_fbp', '_fbc', '_gcl_aw', '_gcl_dc', '_gcl_gb', '_gcl_ha', '_gac', '_ttp', '_ttc', '_scid',
     '_twclid', '_twpid', '_axeid', '_axwrt', 'axwrt', '_axart', '_li_fat_id',
+    // extra_link_signals (ad cookies only; GA4 session id and Segment's anonymous id
+    // are analytics-scoped like _ga/_gid and stay).
+    '_gcl_au', '_rdt_uuid',
   ];
+  // extra_link_signals (remote switch, off unless exactly true). Captured only while the
+  // switch is on; marketing-scoped like every CLICK_IDS entry (stripped from payloads on a
+  // decline, and not kept in stored touches under a decline).
+  // Click evidence: may be the primary clickId, after every existing click id.
+  private EXTRA_CLICK_IDS = [
+    'tblcid',   // Taboola
+    'mgidcid',  // MGID
+    'awc',      // Awin
+  ];
+  // Real landing params stored under an existing canonical click id. Outbrain's click-id
+  // macro is appended under a param name the advertiser chooses; these two are common.
+  private EXTRA_CLICK_ID_ALIASES: Record<string, string> = {
+    ob_click_id: 'obclid',
+    dicbo: 'obclid',
+  };
+  // Kept with the visit, but not click evidence (never the primary clickId, never a
+  // real signal alone): a Google source marker, a share id, an email campaign id and
+  // Klaviyo's profile link token.
+  private EXTRA_NON_EVIDENCE_IDS = [
+    'gclsrc',   // Google (source of a gclid: aw.ds, ds, ...)
+    'igshid',   // Instagram share
+    'mc_cid',   // Mailchimp campaign
+    '_kx',      // Klaviyo
+  ];
+  private extraLinkSignalsFn?: () => boolean;
   // live marketing-consent predicate. Absent = allowed (preserves today's behavior);
   // returns false ONLY on an explicit decline (Shopify marketing:false / setConsent
   // marketing|sale=false), and is re-evaluated per event so a later grant restores capture.
@@ -120,12 +148,24 @@ export class AttributionManager {
     trackedParams?: string[];
     marketingAllowed?: () => boolean;
     replaceVisibleUrl?: (url: string) => void;
+    /** extra_link_signals switch (live; read per capture). Absent = off. */
+    extraLinkSignals?: () => boolean;
   } = {}) {
     this.attributionWindow = options.attributionWindow || 90 * 24 * 60 * 60 * 1000; // 90 days (increased from 30 for B2B sales cycles)
     // Merge default tracked params with user-provided ones
     this.trackedParams = [...this.DEFAULT_TRACKED_PARAMS, ...(options.trackedParams || [])];
     this.marketingAllowedFn = options.marketingAllowed;
     this.replaceVisibleUrl = options.replaceVisibleUrl;
+    this.extraLinkSignalsFn = options.extraLinkSignals;
+  }
+
+  /** extra_link_signals: on only when the predicate returns exactly true. */
+  private extraLinkSignalsOn(): boolean {
+    try {
+      return this.extraLinkSignalsFn ? this.extraLinkSignalsFn() === true : false;
+    } catch {
+      return false;
+    }
   }
 
   private validKlaviyoProfileId(value: unknown): string | null {
@@ -339,6 +379,34 @@ export class AttributionManager {
       }
     }
 
+    // extra_link_signals: more click ids, after every existing one (never outranking it).
+    if (this.extraLinkSignalsOn()) {
+      for (const clickId of this.EXTRA_CLICK_IDS) {
+        const value = params[clickId];
+        if (value) {
+          if (!attribution.clickId) {
+            attribution.clickId = value;
+            attribution.clickIdType = clickId;
+          }
+          attribution[clickId] = value;
+        }
+      }
+      for (const [param, canonical] of Object.entries(this.EXTRA_CLICK_ID_ALIASES)) {
+        const value = params[param];
+        if (value && !attribution[canonical]) {
+          if (!attribution.clickId) {
+            attribution.clickId = value;
+            attribution.clickIdType = canonical;
+          }
+          attribution[canonical] = value;
+        }
+      }
+      for (const id of this.EXTRA_NON_EVIDENCE_IDS) {
+        const value = params[id];
+        if (value) attribution[id] = value;
+      }
+    }
+
     // twclid recovered from the referrer (see recoverReferrerTwclid): like a URL twclid,
     // after every URL click id, and only while marketing is allowed.
     if (!attribution.twclid && this.referrerTwclid && this.isMarketingAllowed()) {
@@ -539,6 +607,18 @@ export class AttributionManager {
     // LinkedIn Insight Tag's first-party cookie. Its name is the URL param's, so it ships
     // as `_li_fat_id` and never overwrites (or poses as) a URL-captured li_fat_id.
     adCookies._li_fat_id = cookies.get('li_fat_id');
+
+    // extra_link_signals: Google's conversion linker (_gcl_au) and Reddit's pixel id
+    // (_rdt_uuid) are ad cookies (marketing); the GA4 session (from _ga_<id>) and
+    // Segment's anonymous id are analytics-scoped like _ga. Off = none of these keys.
+    if (this.extraLinkSignalsOn()) {
+      adCookies._gcl_au = cookies.get('_gcl_au');
+      adCookies._rdt_uuid = cookies.get('_rdt_uuid');
+      const ga4 = readGa4Session();
+      adCookies.ga_session_id = ga4?.sessionId ?? null;
+      adCookies.ga_measurement_id = ga4?.measurementId ?? null;
+      adCookies.ajs_anonymous_id = readSegmentAnonymousId(cookies.get('ajs_anonymous_id'));
+    }
     
     // Generate _fbp if missing (Facebook browser ID). only when marketing is allowed.
     if (marketingAllowed && !adCookies._fbp && (this.hasClickId('fbclid') || adCookies._fbc)) {
@@ -645,14 +725,26 @@ export class AttributionManager {
    * twclid never gets here under a decline: captureAttribution does not apply it.)
    */
   private touchForStorage(a: Attribution): Attribution {
-    if (this.isMarketingAllowed() || !('alart' in a)) return a;
-    const { alart: _alart, ...rest } = a;
+    if (this.isMarketingAllowed()) return a;
+    // extra_link_signals ids are newer than that rule: none of them is kept at rest
+    // under a decline (Klaviyo's _kx and Instagram's igshid point at a person).
+    const notKept = ['alart', ...this.EXTRA_CLICK_IDS, ...this.EXTRA_NON_EVIDENCE_IDS];
+    if (!notKept.some((k) => k in a)) return a;
+    const rest: Attribution = { ...a };
+    for (const k of notKept) delete rest[k];
+    if (rest.clickIdType && this.EXTRA_CLICK_IDS.includes(rest.clickIdType)) {
+      delete rest.clickId;
+      delete rest.clickIdType;
+    }
     return rest;
   }
 
   private nonEvidenceIds(a: Attribution): Record<string, string> {
     const out: Record<string, string> = {};
     for (const k of this.NON_CLICK_EVIDENCE_IDS) if (a[k]) out[k] = a[k];
+    if (this.extraLinkSignalsOn()) {
+      for (const k of this.EXTRA_NON_EVIDENCE_IDS) if (a[k]) out[k] = a[k];
+    }
     return out;
   }
 
@@ -790,6 +882,8 @@ export class AttributionManager {
       const marketingKeys = [
         ...this.CLICK_IDS,
         ...Object.values(this.CLICK_ID_ALIASES),
+        ...this.EXTRA_CLICK_IDS,
+        ...this.EXTRA_NON_EVIDENCE_IDS,
         'clickId', 'clickIdType',
         ...this.MARKETING_COOKIES,
       ];
@@ -821,7 +915,11 @@ export class AttributionManager {
         obclid: 'outbrain',     // 9.A.6
         irclid: 'impact',       // 9.A.6: Impact Radius
         ko_click_id: 'klaviyo', // 9.A.6
-        aleid: 'applovin'
+        aleid: 'applovin',
+        // extra_link_signals (only ever the clickIdType while the switch is on)
+        tblcid: 'taboola',
+        mgidcid: 'mgid',
+        awc: 'awin'
       };
       
       return clickIdSources[attribution.clickIdType] || 'paid';
@@ -943,4 +1041,58 @@ export class AttributionManager {
       storage.remove('dl_last_touch');
     }
   }
+}
+
+/**
+ * GA4 session from the `_ga_<container>` cookie (extra_link_signals). Two formats:
+ *   GS1.1.<sessionId>.<sessionNumber>.<engaged>.<timestamp>...
+ *   GS2.1.s<sessionId>$o<sessionNumber>$g<engaged>$t<timestamp>...
+ * The first cookie that parses wins. Returns the session id and the measurement id
+ * (`G-` + the cookie-name suffix), or null.
+ */
+export function readGa4Session(cookieString?: string): { sessionId: string; measurementId: string } | null {
+  try {
+    const raw = cookieString ?? (typeof document !== 'undefined' ? document.cookie : '');
+    if (!raw) return null;
+    for (const part of raw.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      const name = part.slice(0, eq).trim();
+      const match = /^_ga_([A-Za-z0-9]{4,20})$/.exec(name);
+      if (!match) continue;
+      let value = part.slice(eq + 1).trim();
+      try { value = decodeURIComponent(value); } catch { /* keep raw */ }
+      const sessionId = parseGa4SessionId(value);
+      if (sessionId) return { sessionId, measurementId: `G-${match[1].toUpperCase()}` };
+    }
+  } catch {
+    // unreadable cookies: no GA4 session
+  }
+  return null;
+}
+
+/** The session id inside a `_ga_<container>` value (GS1 or GS2), or null. */
+export function parseGa4SessionId(value: string): string | null {
+  if (typeof value !== 'string') return null;
+  let sessionId: string | undefined;
+  if (value.startsWith('GS1.')) {
+    sessionId = value.split('.')[2];
+  } else if (value.startsWith('GS2.')) {
+    const fields = value.split('.').slice(2).join('.').split('$');
+    const s = fields.find((f) => f.startsWith('s'));
+    sessionId = s ? s.slice(1) : undefined;
+  }
+  return sessionId && /^\d{1,20}$/.test(sessionId) ? sessionId : null;
+}
+
+/** Segment's ajs_anonymous_id holds a JSON string ("..."); ship the bare id. */
+export function readSegmentAnonymousId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  let id = value.trim();
+  if (id.includes('%22')) {
+    try { id = decodeURIComponent(id); } catch { /* keep */ }
+  }
+  id = id.replace(/^"+|"+$/g, '').trim();
+  if (!id || id.length > 200) return null;
+  return id;
 }

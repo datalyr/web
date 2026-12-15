@@ -164,6 +164,8 @@ class Datalyr {
   // Early-call queue (see early-queue.ts): calls the page queued on the inline
   // stub before this script loaded. null = no stub on the page (nothing to do).
   private earlyCalls: EarlyCall[] | null = null;
+  // extra_link_signals (remote switch): more click ids and platform cookies.
+  private extraLinkSignals = false;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured (Issue #14)
@@ -294,6 +296,8 @@ class Datalyr {
       // default (no consent signal) so behavior is unchanged for the common case; false only on
       // an explicit decline (Shopify marketing:false / setConsent marketing|sale=false).
       marketingAllowed: () => this.consentAllowsMarketing(),
+      // extra_link_signals switch: on once a /container-scripts config said exactly true.
+      extraLinkSignals: () => this.extraLinkSignals,
       // Bypass our SPA wrapper when removing the one-time profile parameter,
       // otherwise the privacy cleanup itself would manufacture a pageview.
       replaceVisibleUrl: (url: string) => {
@@ -745,6 +749,7 @@ class Datalyr {
       onRemoteConfig: (remote) => {
         applyRemoteConfig(this.config, remote, this.explicitConfigKeys);
         rememberFastFirstPageView(this.config.workspaceId, remote);
+        this.extraLinkSignals = remote?.extra_link_signals === true;
         if (this.config.privacyMode === 'strict') this.config.autoIdentify = false;
         // A container started late (Shopify consent) delivers replay only here.
         if (this.initialized) this.syncReplay(remote ?? undefined);
@@ -3248,6 +3253,7 @@ class Datalyr {
     this.userProperties = {};
     this.errors = [];
     this.earlyCalls = null;
+    this.extraLinkSignals = false;
     this.initialized = false;
 
     this.log('SDK destroyed');
