@@ -164,7 +164,7 @@ describe('GA4 transaction_id parity (ga4-parity.json, verbatim from the worker)'
   test('the fixture is byte-identical to the worker copy (sha256 pinned on both sides)', () => {
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(PARITY_SHA256);
   });
-  test.each(cases.map((c: any) => [c.name, c]))('%s', (_name, c: any) => {
+  test.each(cases.map((c: any) => [c.name, c]) as Array<[string, any]>)('%s', (_name: string, c: any) => {
     const expected = c.expected.transaction_id ?? undefined;
     expect(ga4TransactionId({ purchase: c.expected.purchase, properties: c.event.event_data })).toBe(expected);
     // Through the raw id fields the Container hands the module: same answer.
