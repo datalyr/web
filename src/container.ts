@@ -275,6 +275,8 @@ function companionGtagReady(tagId: string): boolean {
 /** consent_tools hold limits: per destination, and how long a held event stays sendable. */
 export const MAX_HELD_EVENTS_PER_DESTINATION = 25;
 export const HELD_EVENT_MAX_AGE_MS = 30 * 60 * 1000;
+/** consent_rules key for the workspace's custom container scripts (default rule: marketing). */
+export const CUSTOM_SCRIPTS_CONSENT_KEY = 'custom_scripts';
 
 interface HeldPixelEvent {
   at: number;
@@ -456,6 +458,8 @@ export class ContainerManager {
   /** Events waiting for a destination's consent rule (capped; see holdEvent). */
   private heldEvents: HeldPixelEvent[] = [];
   private releasing: Promise<void> = Promise.resolve();
+  /** consent_tools: custom-script triggers skipped while their rule (key `custom_scripts`) was not met. */
+  private deferredScriptTriggers = new Set<string>();
 
   constructor(options: {
     workspaceId: string;
@@ -619,6 +623,12 @@ export class ContainerManager {
    */
   private loadScriptsByTrigger(trigger: string): void {
     if (!this.forwardingAllowed()) return;
+    // consent_tools: custom scripts follow the marketing rule (key `custom_scripts`);
+    // held triggers run when releaseHeldDestinations() finds the rule met.
+    if (!this.gateOpen(CUSTOM_SCRIPTS_CONSENT_KEY)) {
+      this.deferredScriptTriggers.add(trigger);
+      return;
+    }
     const scriptsToLoad = this.scripts.filter(script => 
       script.enabled && 
       script.trigger === trigger &&
@@ -1036,6 +1046,11 @@ export class ContainerManager {
       await this.initializePixels(new Set(ready));
       for (const key of ready) if (this.gateOpen(key)) this.deferredInits.delete(key);
     }
+    if (this.deferredScriptTriggers.size > 0 && this.gateOpen(CUSTOM_SCRIPTS_CONSENT_KEY)) {
+      const triggers = [...this.deferredScriptTriggers];
+      this.deferredScriptTriggers.clear();
+      for (const trigger of triggers) this.loadScriptsByTrigger(trigger);
+    }
     const now = Date.now();
     this.heldEvents = this.heldEvents.filter((held) => now - held.at <= HELD_EVENT_MAX_AGE_MS);
     for (const held of [...this.heldEvents]) {
@@ -1046,6 +1061,15 @@ export class ContainerManager {
       const { name, properties, eventId, options } = held.event;
       await this.trackToPixels(name, properties, eventId, { ...options, only: open }).catch(() => []);
     }
+  }
+
+  /**
+   * consent_tools switched off: held events are dropped, never sent (they were
+   * captured under the banner's rules). Destinations and custom scripts still
+   * waiting load on the next releaseHeldDestinations() under today's gates.
+   */
+  dropHeldEvents(): void {
+    this.heldEvents = [];
   }
 
   /** Destinations currently waiting for consent (for tests and the send log). */
@@ -1718,7 +1742,7 @@ export class ContainerManager {
    * Manually trigger a custom script
    */
   triggerCustomScript(scriptId: string): void {
-    if (!this.forwardingAllowed()) return;
+    if (!this.forwardingAllowed() || !this.gateOpen(CUSTOM_SCRIPTS_CONSENT_KEY)) return;
     const script = this.scripts.find(s => s.id === scriptId && s.trigger === 'custom');
     if (script && this.shouldLoadScript(script)) {
       this.loadScript(script);

@@ -38,6 +38,24 @@ describe('OneTrust', () => {
     (window as any).OptanonActiveGroups = ',C0001,C0002,C0003,C0004,';
     expect(oneTrust.read()).toEqual({ analytics: true, marketing: true });
   });
+  test('legacy numeric/custom group ids only: unknown, not denied (next source decides)', () => {
+    (window as any).OptanonActiveGroups = ',1,2,3,custom-ads,';
+    expect(oneTrust.read()).toBeNull();
+    (window as any).dataLayer = [['consent', 'update', { ad_storage: 'granted', analytics_storage: 'granted' }]];
+    expect(detectConsent()).toEqual({ analytics: true, marketing: true, source: 'google_consent_mode' });
+    expect(oneTrust.waiting!()).toBe(false); // it answered (legacy ids): nothing waits on it
+  });
+  test('waiting: script on the page but not loaded yet', () => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.cookielaw.org/scripttemplates/otSDKStub.js';
+    document.head.appendChild(s);
+    expect(oneTrust.waiting!()).toBe(true);
+    (window as any).OptanonActiveGroups = ',C0001,';
+    expect(oneTrust.waiting!()).toBe(false);
+    s.remove();
+    delete (window as any).OptanonActiveGroups;
+    expect(oneTrust.waiting!()).toBe(false); // not on the page
+  });
   test('listens to OnConsentChanged and OneTrustGroupsUpdated', () => {
     let registered: (() => void) | undefined;
     (window as any).OneTrust = { OnConsentChanged: (cb: () => void) => { registered = cb; } };
@@ -152,6 +170,36 @@ describe('Google consent mode', () => {
     gtag('consent', 'update', { ad_storage: 'granted', ad_user_data: 'denied' });
     expect(googleConsentMode.read()).toEqual({ marketing: false });
   });
+  test('regional entries never apply globally: EEA denied, global granted', () => {
+    (window as any).dataLayer = [];
+    gtag('consent', 'default', { ad_storage: 'denied', analytics_storage: 'denied', region: ['AT', 'BE', 'DE', 'FR'] });
+    gtag('consent', 'default', { ad_storage: 'granted', analytics_storage: 'granted' });
+    expect(googleConsentMode.read()).toEqual({ analytics: true, marketing: true });
+  });
+  test('regional entries never apply globally: EEA-only denial is no answer', () => {
+    (window as any).dataLayer = [];
+    gtag('consent', 'default', { ad_storage: 'denied', analytics_storage: 'denied', region: ['DE'] });
+    gtag('consent', 'update', { ad_storage: 'granted', region: ['US-CA'] });
+    expect(googleConsentMode.read()).toBeNull();
+  });
+  test('listen: a wrapped dataLayer.push reports a consent update at once and keeps the push behaviour', () => {
+    const pushed: unknown[] = [];
+    const dl: any[] = [];
+    const pagePush = jest.fn(function (this: any[], ...items: unknown[]) { pushed.push(...items); return Array.prototype.push.apply(this, items); });
+    dl.push = pagePush as any;
+    (window as any).dataLayer = dl;
+    const onChange = jest.fn();
+    const off = googleConsentMode.listen!(onChange);
+    const ret = dl.push({ event: 'page' });
+    expect(ret).toBe(1);
+    expect(onChange).not.toHaveBeenCalled();
+    gtag('consent', 'update', { ad_storage: 'granted' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(pagePush).toHaveBeenCalledTimes(2);
+    expect(pushed).toHaveLength(2);
+    off();
+    expect(dl.push).toBe(pagePush); // restored
+  });
   test('plain objects and other commands are ignored', () => {
     (window as any).dataLayer = [{ event: 'consent', ad_storage: 'denied' }, ['consent', 'default', { ad_storage: 'denied' }]];
     gtag('config', 'G-1', { ad_storage: 'denied' });
@@ -163,11 +211,11 @@ describe('combining tools', () => {
   const fake = (name: string, answer: object | null): ConsentDetector => ({ name, read: () => answer as any });
   test('any banner false wins, then any true', () => {
     expect(detectConsent([fake('a', { analytics: true, marketing: true }), fake('b', { marketing: false })], fake('g', null)))
-      .toEqual({ analytics: true, marketing: false });
+      .toEqual({ analytics: true, marketing: false, source: 'a,b' });
   });
   test('Google consent mode only fills what no banner answered', () => {
     expect(detectConsent([fake('a', { marketing: true })], fake('g', { analytics: false, marketing: false })))
-      .toEqual({ analytics: false, marketing: true });
+      .toEqual({ analytics: false, marketing: true, source: 'a,g' });
   });
   test('a throwing tool is ignored', () => {
     const broken: ConsentDetector = { name: 'x', read: () => { throw new Error('boom'); } };
@@ -202,6 +250,45 @@ describe('rules and precedence', () => {
 });
 
 describe('watchConsentTools', () => {
+  test('waiting(): a banner on the page that has not answered, until it answers or the cap', () => {
+    jest.useFakeTimers();
+    let clock = 0;
+    let answer: any = null;
+    let present = true;
+    const detector: ConsentDetector = { name: 'fake', read: () => answer, waiting: () => present && answer === null };
+    const onChange = jest.fn();
+    const watch = watchConsentTools(onChange, { banners: [detector], google: { name: 'g', read: () => null }, now: () => clock });
+    expect(watch.waiting()).toBe(true);
+    answer = { marketing: true };
+    expect(watch.waiting()).toBe(false);
+    answer = null;
+    clock = CONSENT_POLL_CAP_MS + 1;
+    expect(watch.waiting()).toBe(false); // bounded by the cap
+    present = false;
+    watch.stop();
+  });
+  test('the cap ends a wait with one last change report (held destinations are then released)', () => {
+    jest.useFakeTimers();
+    let clock = 0;
+    const detector: ConsentDetector = { name: 'fake', read: () => null, waiting: () => true };
+    const onChange = jest.fn();
+    const watch = watchConsentTools(onChange, { banners: [detector], google: { name: 'g', read: () => null }, now: () => clock });
+    const calls = onChange.mock.calls.length;
+    clock = CONSENT_POLL_CAP_MS + 1;
+    jest.advanceTimersByTime(5000);
+    expect(onChange.mock.calls.length).toBe(calls + 1);
+    expect(watch.waiting()).toBe(false);
+    watch.stop();
+  });
+  test('Google consent mode: a dataLayer update is seen without waiting for the poll', () => {
+    jest.useFakeTimers();
+    (window as any).dataLayer = [];
+    const onChange = jest.fn();
+    const watch = watchConsentTools(onChange);
+    (window as any).dataLayer.push(['consent', 'update', { ad_storage: 'denied', analytics_storage: 'granted' }]);
+    expect(onChange).toHaveBeenLastCalledWith({ analytics: true, marketing: false, source: 'google_consent_mode' });
+    watch.stop();
+  });
   test('reports changes only, picks up a tool that loads later, stops at the cap', () => {
     jest.useFakeTimers();
     let clock = 0;
@@ -213,7 +300,7 @@ describe('watchConsentTools', () => {
     answer = { analytics: false, marketing: false };
     clock += 1000;
     jest.advanceTimersByTime(1000);
-    expect(onChange).toHaveBeenLastCalledWith({ analytics: false, marketing: false });
+    expect(onChange).toHaveBeenLastCalledWith({ analytics: false, marketing: false, source: 'fake' });
     clock += 1000;
     jest.advanceTimersByTime(1000);
     expect(onChange).toHaveBeenCalledTimes(1);
@@ -221,7 +308,7 @@ describe('watchConsentTools', () => {
     clock += 1000;
     jest.advanceTimersByTime(1000);
     expect(onChange).toHaveBeenCalledTimes(2);
-    expect(watch.current()).toEqual({ analytics: true, marketing: true });
+    expect(watch.current()).toEqual({ analytics: true, marketing: true, source: 'fake' });
     clock = CONSENT_POLL_CAP_MS + 1;
     jest.advanceTimersByTime(5000);
     expect(jest.getTimerCount()).toBe(0);
@@ -232,10 +319,10 @@ describe('watchConsentTools', () => {
     (window as any).Cookiebot = { consent: { statistics: false, marketing: false } };
     const onChange = jest.fn();
     const watch = watchConsentTools(onChange);
-    expect(onChange).toHaveBeenCalledWith({ analytics: false, marketing: false });
+    expect(onChange).toHaveBeenCalledWith({ analytics: false, marketing: false, source: 'cookiebot' });
     (window as any).Cookiebot.consent = { statistics: true, marketing: true };
     window.dispatchEvent(new Event('CookiebotOnAccept'));
-    expect(onChange).toHaveBeenLastCalledWith({ analytics: true, marketing: true });
+    expect(onChange).toHaveBeenLastCalledWith({ analytics: true, marketing: true, source: 'cookiebot' });
     watch.stop();
   });
 });

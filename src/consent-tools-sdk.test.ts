@@ -89,6 +89,7 @@ describe('consent_tools in the SDK', () => {
   test('switch off: the banner is ignored (page view and pixel as today)', async () => {
     const enqueue = await start({ consent_tools: false });
     expect(sentPageViews(enqueue)).toHaveLength(1);
+    expect(sentPageViews(enqueue)[0].event_data.consent_detected).toBeUndefined();
     expect(inits(fbq)).toHaveLength(1);
     expect(pageViews(fbq)).toHaveLength(1);
   });
@@ -105,7 +106,9 @@ describe('consent_tools in the SDK', () => {
 
     const sent = sentPageViews(enqueue);
     expect(sent).toHaveLength(1);
-    expect(sent[0].event_data.consent).toEqual({ analytics: true, marketing: true });
+    // `consent` stays as today (server senders read it); the banner's answer has its own field.
+    expect(sent[0].event_data.consent).toBeUndefined();
+    expect(sent[0].event_data.consent_detected).toEqual({ analytics: true, marketing: true, source: 'onetrust' });
     expect(inits(fbq)).toHaveLength(1);
     const pv = pageViews(fbq);
     expect(pv).toHaveLength(1);
@@ -131,6 +134,52 @@ describe('consent_tools in the SDK', () => {
     (window as any).OptanonActiveGroups = ',C0001,C0002,';
     await start({ consent_tools: true, consent_rules: { meta: 'off' } });
     expect(pageViews(fbq)).toHaveLength(1);
+  });
+
+  test('banner withdraws analytics: the same purge as setConsent() (identity, email, journey, touches)', async () => {
+    (window as any).OptanonActiveGroups = ',C0001,C0002,C0004,';
+    await start({ consent_tools: true });
+    const keys = ['dl_dl_user_id', 'dl_dl_user_traits', 'dl_dl_auto_identified_email', 'dl_dl_journey', 'dl_dl_first_touch', 'dl_dl_last_touch'];
+    for (const key of keys) localStorage.setItem(key, JSON.stringify('x'));
+    const invalidate = jest.spyOn(instance.identity, 'invalidateIdentity');
+    (window as any).OptanonActiveGroups = ',C0001,';
+    window.dispatchEvent(new Event('OneTrustGroupsUpdated'));
+    await settle();
+    expect(invalidate).toHaveBeenCalled();
+    for (const key of keys) expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  test('a banner on the page that has not answered yet holds Meta; its answer releases it', async () => {
+    delete (window as any).OptanonActiveGroups;
+    const stub = document.createElement('script');
+    stub.src = 'https://cdn.cookielaw.org/scripttemplates/otSDKStub.js';
+    document.head.appendChild(stub);
+    const enqueue = await start({ consent_tools: true });
+    expect(sentPageViews(enqueue)).toHaveLength(1); // analytics: no answer = allowed, as before
+    expect(inits(fbq)).toHaveLength(0);
+    expect(pageViews(fbq)).toHaveLength(0);
+    (window as any).OptanonActiveGroups = ',C0001,C0002,C0004,';
+    window.dispatchEvent(new Event('OneTrustGroupsUpdated'));
+    await settle();
+    expect(inits(fbq)).toHaveLength(1);
+    expect(pageViews(fbq)).toHaveLength(1);
+  });
+
+  test('no supported banner on the page: Meta loads as today (no wait)', async () => {
+    delete (window as any).OptanonActiveGroups;
+    await start({ consent_tools: true });
+    expect(inits(fbq)).toHaveLength(1);
+    expect(pageViews(fbq)).toHaveLength(1);
+  });
+
+  test('switch turned off: held pixel events are dropped, not released', async () => {
+    (window as any).OptanonActiveGroups = ',C0001,C0002,';
+    const enqueue = await start({ consent_tools: true });
+    expect(sentPageViews(enqueue)).toHaveLength(1);
+    expect(pageViews(fbq)).toHaveLength(0);
+    instance.setConsentTools(false, undefined);
+    await settle();
+    expect(pageViews(fbq)).toHaveLength(0);
   });
 
   test('an explicit setConsent() from the site wins over the banner', async () => {

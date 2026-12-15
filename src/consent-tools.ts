@@ -18,6 +18,19 @@
  * banner above did (banners usually feed it; a stale `default: denied` with no
  * update must not override the banner itself).
  *
+ * OneTrust with only legacy numeric/custom group ids (no C000x id in the active
+ * groups) is read as no answer, so the next source decides; map such groups with
+ * an explicit setConsent() call instead.
+ *
+ * Google consent mode entries that carry `region` are skipped: the SDK does not
+ * know the visitor's country, so a regional default/update never applies globally.
+ * Updates are seen at once through a wrapped dataLayer.push (polling stays as
+ * the fallback).
+ *
+ * A supported banner that is on the page but has not answered yet is reported
+ * by `waiting()`; the SDK then holds marketing destinations until it answers
+ * (bounded by the poll cap).
+ *
  * Precedence in the SDK (index.ts), per purpose: an explicit `setConsent()` call
  * from the site > Shopify Customer Privacy > a detected tool > default (allowed).
  * A detected answer is held in memory only; it is never written to `dl_consent`.
@@ -27,11 +40,15 @@
 import type { ConsentConfig } from './types';
 
 export type ConsentPurposes = { analytics?: boolean; marketing?: boolean };
+/** A detected answer plus which tools gave it (comma separated). */
+export type DetectedConsent = ConsentPurposes & { source?: string };
 
 export interface ConsentDetector {
   name: string;
   /** Current answer, or null when the tool is not on the page (yet). */
   read(): ConsentPurposes | null;
+  /** The tool is on the page (script or global) but has not answered yet. */
+  waiting?(): boolean;
   /** Subscribe to the tool's change signal; returns an unsubscribe (best effort). */
   listen?(onChange: () => void): () => void;
 }
@@ -40,6 +57,26 @@ type AnyWindow = Window & Record<string, any>;
 const w = (): AnyWindow => window as unknown as AnyWindow;
 
 const bool = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined);
+
+/** A script whose src matches is on the page (the tool is loading). */
+function scriptOnPage(pattern: RegExp): boolean {
+  try {
+    const scripts = document.getElementsByTagName('script');
+    for (let i = 0; i < scripts.length; i++) {
+      const src = scripts[i].getAttribute('src') || '';
+      if (src && pattern.test(src)) return true;
+    }
+  } catch { /* no document */ }
+  return false;
+}
+
+/** On the page (one of the globals, or a matching script) and read() has no answer yet. */
+function waitingFor(globals: string[], src: RegExp, read: () => ConsentPurposes | null): boolean {
+  const win = w();
+  const present = globals.some((name) => win[name] !== undefined && win[name] !== null) || scriptOnPage(src);
+  if (!present) return false;
+  try { return read() === null; } catch { return true; }
+}
 
 function onWindowEvents(names: string[], target: EventTarget, onChange: () => void): () => void {
   const handler = () => onChange();
@@ -53,7 +90,15 @@ export const oneTrust: ConsentDetector = {
     const groups = w().OptanonActiveGroups;
     if (typeof groups !== 'string' || groups.replace(/,/g, '').trim() === '') return null;
     const active = new Set(groups.split(',').map((g) => g.trim()).filter(Boolean));
+    // Legacy numeric/custom group ids only: unknown (not denied); the next source decides.
+    if (![...active].some((g) => /^C000\d$/.test(g))) return null;
     return { analytics: active.has('C0002'), marketing: active.has('C0004') };
+  },
+  waiting() {
+    // Answered = any active groups string (even legacy ids): only "not loaded yet" waits.
+    const groups = w().OptanonActiveGroups;
+    const answered = typeof groups === 'string' && groups.replace(/,/g, '').trim() !== '';
+    return !answered && waitingFor(['OneTrust', 'OptanonWrapper'], /otSDKStub|cookielaw\.org|onetrust/i, () => null);
   },
   listen(onChange) {
     const off = onWindowEvents(['OneTrustGroupsUpdated'], window, onChange);
@@ -74,6 +119,7 @@ export const cookiebot: ConsentDetector = {
     const out = { analytics: bool(consent.statistics), marketing: bool(consent.marketing) };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
+  waiting() { return waitingFor(['Cookiebot'], /consent\.cookiebot\.(com|eu)/i, () => cookiebot.read()); },
   listen(onChange) {
     return onWindowEvents(['CookiebotOnAccept', 'CookiebotOnDecline', 'CookiebotOnConsentReady', 'CookiebotOnLoad'], window, onChange);
   },
@@ -96,6 +142,7 @@ export const usercentrics: ConsentDetector = {
     const out = { analytics: purpose((slug) => UC_ANALYTICS.has(slug)), marketing: purpose((slug) => slug === 'marketing') };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
+  waiting() { return waitingFor(['UC_UI'], /usercentrics\.eu/i, () => usercentrics.read()); },
   listen(onChange) {
     return onWindowEvents(['ucEvent', 'UC_UI_CMP_EVENT', 'UC_UI_INITIALIZED'], window, onChange);
   },
@@ -111,6 +158,7 @@ export const cookieYes: ConsentDetector = {
     const out = { analytics: bool(categories.analytics), marketing: bool(categories.advertisement) };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
+  waiting() { return waitingFor(['getCkyConsent'], /cookieyes\.com/i, () => cookieYes.read()); },
   listen(onChange) {
     return onWindowEvents(['cookieyes_consent_update', 'cookieyes_banner_load'], document, onChange);
   },
@@ -131,6 +179,7 @@ export const didomi: ConsentDetector = {
     };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
+  waiting() { return waitingFor(['Didomi', 'didomiConfig'], /privacy-center\.org/i, () => didomi.read()); },
   listen(onChange) {
     const win = w();
     // Only on pages that use Didomi: never create these globals elsewhere.
@@ -159,6 +208,9 @@ export const googleConsentMode: ConsentDetector = {
       if (!entry || typeof entry !== 'object' || typeof (entry as any).length !== 'number') continue;
       const e = entry as any;
       if (e[0] !== 'consent' || (e[1] !== 'default' && e[1] !== 'update') || !e[2] || typeof e[2] !== 'object') continue;
+      // Regional entries (EEA-only default, etc.): the SDK does not know the
+      // visitor's country, so they never apply globally. Skipped.
+      if (e[2].region !== undefined) continue;
       for (const key of ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization']) {
         const value = e[2][key];
         if (value === 'granted' || value === 'denied') { state[key] = value; seen = true; }
@@ -170,6 +222,31 @@ export const googleConsentMode: ConsentDetector = {
     if (state.ad_storage === 'denied' || state.ad_user_data === 'denied') out.marketing = false;
     else if (state.ad_storage === 'granted') out.marketing = true;
     return out.analytics === undefined && out.marketing === undefined ? null : out;
+  },
+  /**
+   * Sees gtag('consent', ...) at once: wraps window.dataLayer.push, calling the
+   * page's push first (its return value and behaviour unchanged). Polling stays
+   * as the fallback (e.g. a tool that replaces dataLayer later).
+   */
+  listen(onChange) {
+    const dl = w().dataLayer;
+    if (!Array.isArray(dl)) return () => {};
+    let live = true;
+    const original = dl.push;
+    const wrapped = function (this: unknown, ...items: unknown[]) {
+      const result = original.apply(this, items);
+      if (live) {
+        try {
+          if (items.some((it: any) => it && typeof it === 'object' && it[0] === 'consent')) onChange();
+        } catch { /* never breaks the page's push */ }
+      }
+      return result;
+    };
+    try { dl.push = wrapped; } catch { return () => { live = false; }; }
+    return () => {
+      live = false;
+      try { if (dl.push === wrapped) dl.push = original; } catch { /* left inert */ }
+    };
   },
 };
 
@@ -192,16 +269,30 @@ function combine(answers: ConsentPurposes[], key: keyof ConsentPurposes): boolea
 export function detectConsent(
   banners: ConsentDetector[] = CONSENT_BANNERS,
   google: ConsentDetector = googleConsentMode,
-): ConsentPurposes {
-  const answers = banners.map(readSafe).filter((a): a is ConsentPurposes => !!a);
+): DetectedConsent {
+  const read = banners.map((d) => ({ name: d.name, answer: readSafe(d) }))
+    .filter((r): r is { name: string; answer: ConsentPurposes } => !!r.answer);
+  const answers = read.map((r) => r.answer);
   const gcm = readSafe(google);
-  const out: ConsentPurposes = {};
+  const out: DetectedConsent = {};
+  const sources = new Set<string>();
   for (const key of ['analytics', 'marketing'] as const) {
     const fromBanners = combine(answers, key);
-    const value = fromBanners !== undefined ? fromBanners : gcm?.[key];
-    if (value !== undefined) out[key] = value;
+    if (fromBanners !== undefined) {
+      out[key] = fromBanners;
+      for (const r of read) if (typeof r.answer[key] === 'boolean') sources.add(r.name);
+    } else if (gcm && gcm[key] !== undefined) {
+      out[key] = gcm[key];
+      sources.add(google.name);
+    }
   }
+  if (sources.size > 0) out.source = [...sources].join(',');
   return out;
+}
+
+/** A supported banner is on the page but has not answered yet. */
+export function bannerWaiting(banners: ConsentDetector[] = CONSENT_BANNERS): boolean {
+  return banners.some((d) => { try { return d.waiting?.() === true; } catch { return false; } });
 }
 
 /** Poll timing: fast while tools load, then slow; stops after the cap. */
@@ -217,29 +308,37 @@ export const CONSENT_POLL_CAP_MS = 30 * 60 * 1000;
  * change signals are subscribed once they appear. Returns stop().
  */
 export function watchConsentTools(
-  onChange: (consent: ConsentPurposes) => void,
+  onChange: (consent: DetectedConsent) => void,
   options: { banners?: ConsentDetector[]; google?: ConsentDetector; now?: () => number } = {},
-): { current: () => ConsentPurposes; stop: () => void } {
+): { current: () => DetectedConsent; waiting: () => boolean; stop: () => void } {
   const banners = options.banners ?? CONSENT_BANNERS;
   const google = options.google ?? googleConsentMode;
   const now = options.now ?? (() => Date.now());
   const started = now();
   const unsubscribe: Array<() => void> = [];
   const subscribed = new Set<string>();
-  let last = '{}';
-  let current: ConsentPurposes = {};
+  let last = JSON.stringify([{}, false]);
+  let current: DetectedConsent = {};
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
+
+  // A banner on the page that has not answered: waiting, until it answers or the cap.
+  const waiting = () => !stopped && now() - started < CONSENT_POLL_CAP_MS && bannerWaiting(banners);
+  const onPage = (d: ConsentDetector): boolean => {
+    if (readSafe(d) !== null) return true;
+    try { if (d.waiting?.() === true) return true; } catch { /* not on the page */ }
+    return d === google && Array.isArray(w().dataLayer);
+  };
 
   const check = () => {
     if (stopped) return;
     for (const d of [...banners, google]) {
-      if (!d.listen || subscribed.has(d.name) || readSafe(d) === null) continue;
+      if (!d.listen || subscribed.has(d.name) || !onPage(d)) continue;
       subscribed.add(d.name);
       try { unsubscribe.push(d.listen(check)); } catch { /* polling still reads it */ }
     }
     const next = detectConsent(banners, google);
-    const key = JSON.stringify(next);
+    const key = JSON.stringify([next, waiting()]);
     if (key === last) return;
     last = key;
     current = next;
@@ -249,7 +348,8 @@ export function watchConsentTools(
   const schedule = () => {
     if (stopped) return;
     const elapsed = now() - started;
-    if (elapsed >= CONSENT_POLL_CAP_MS) return;
+    // At the cap: one last check (a banner still waiting stops holding), then stop.
+    if (elapsed >= CONSENT_POLL_CAP_MS) { check(); return; }
     timer = setTimeout(() => { check(); schedule(); }, elapsed < CONSENT_POLL_FAST_FOR_MS ? CONSENT_POLL_FAST_MS : CONSENT_POLL_SLOW_MS);
   };
 
@@ -257,6 +357,7 @@ export function watchConsentTools(
   schedule();
   return {
     current: () => current,
+    waiting,
     stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);

@@ -113,6 +113,43 @@ describe('consent rules per destination', () => {
     expect(manager.heldDestinations().deferred).toEqual([]);
   });
 
+  test('switch turned off: held events are dropped, never released', async () => {
+    respond(enabled);
+    const open = new Set(['google', 'tiktok']);
+    withGate(open);
+    await manager.trackToPixels('purchase', { value: 9 }, 'buy-1');
+    expect(manager.heldDestinations().events).toEqual({ meta: 1 });
+    manager.dropHeldEvents();
+    open.add('meta');
+    await manager.releaseHeldDestinations();
+    expect((window as any).fbq).not.toHaveBeenCalled();
+    expect(manager.heldDestinations().events).toEqual({});
+  });
+
+  test("custom scripts follow the 'custom_scripts' rule: skipped triggers run once it is met", async () => {
+    const script = { id: 's1', name: 's1', type: 'inline', content: '', trigger: 'page_load', frequency: 'always', enabled: true };
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ scripts: [script], pixels: null }) }) as unknown as typeof fetch;
+    const open = new Set<string>();
+    manager = new ContainerManager({ workspaceId: 'ws', destinationGate: (key) => open.has(key) });
+    const load = jest.spyOn(manager as any, 'loadScript').mockImplementation(() => undefined);
+    await manager.init();
+    expect(load).not.toHaveBeenCalled();
+    open.add('custom_scripts');
+    await manager.releaseHeldDestinations();
+    expect(load.mock.calls.map((c: any[]) => c[0].id)).toEqual(['s1']);
+    await manager.releaseHeldDestinations();
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test('custom scripts with no gate load as today', async () => {
+    const script = { id: 's1', name: 's1', type: 'inline', content: '', trigger: 'page_load', frequency: 'always', enabled: true };
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ scripts: [script], pixels: null }) }) as unknown as typeof fetch;
+    manager = new ContainerManager({ workspaceId: 'ws' });
+    const load = jest.spyOn(manager as any, 'loadScript').mockImplementation(() => undefined);
+    await manager.init();
+    expect(load.mock.calls.map((c: any[]) => c[0].id)).toEqual(['s1']);
+  });
+
   test('a throwing gate holds (never sends by mistake)', async () => {
     respond(enabled);
     manager = new ContainerManager({ workspaceId: 'ws', destinationGate: () => { throw new Error('boom'); } });

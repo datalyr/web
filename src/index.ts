@@ -25,7 +25,7 @@ import {
   type EarlyCall,
 } from './early-queue';
 import { consentToolsRemembered, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
-import { consentRuleMet, effectivePurpose, parseConsentRules, watchConsentTools, type ConsentPurposes, type ConsentRule } from './consent-tools';
+import { consentRuleMet, effectivePurpose, parseConsentRules, watchConsentTools, type ConsentPurposes, type ConsentRule, type DetectedConsent } from './consent-tools';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
@@ -171,8 +171,8 @@ class Datalyr {
   // (consent-tools.ts), held in memory only, below setConsent() and Shopify.
   private consentTools = false;
   private consentRules: Record<string, ConsentRule> = {};
-  private detectedConsent: ConsentPurposes = {};
-  private consentWatch: { stop: () => void } | null = null;
+  private detectedConsent: DetectedConsent = {};
+  private consentWatch: { stop: () => void; waiting: () => boolean } | null = null;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured (Issue #14)
@@ -757,8 +757,9 @@ class Datalyr {
       sdkVersion: SDK_VERSION,
       canForward: () => this.shouldTrack(false) && this.consentAllowsMarketing(false) && this.config.privacyMode !== 'strict',
       // consent_tools: each destination's rule (consent_rules) against the effective consent. Off = always met.
-      destinationGate: (destination: string) => !this.consentTools
-        || consentRuleMet(this.consentRules[destination], this.effectiveConsent()),
+      // A supported banner on the page that has not answered yet: marketing is
+      // not met until it answers (bounded by the poll cap). Includes custom scripts.
+      destinationGate: (destination: string) => this.consentToolsGate(destination),
       // Fold the dashboard config in the moment the container reads it, BEFORE
       // any pixel loads: canForward above then already sees a dashboard
       // privacyMode 'strict' / respectDoNotTrack / respectGlobalPrivacyControl.
@@ -1603,26 +1604,7 @@ class Datalyr {
       // to storage AFTER withdrawal (PII newly written at rest → GDPR/consent-audit failure
       // on non-Shopify CMP installs). Destroy it and purge PII at rest. (Auto-identify
       // resumes on the next page load if consent is re-granted, matching optOut/optIn.)
-      this.autoIdentify?.destroy();
-      this.autoIdentify = undefined;
-      this.autoIdentifyStopped = true;
-      this.userProperties = {};
-      // D02: see optOut() — the in-flight encrypted hydration has to be
-      // invalidated too, or it restores the user we just purged.
-      this.identity.invalidateIdentity();
-      storage.remove('dl_user_traits');
-      // see optOut() — the plaintext id must go too.
-      storage.remove('dl_user_id');
-      storage.remove('dl_user_id_pii');
-      storage.remove('dl_user_id_kind');
-      storage.remove(IDENTIFY_FINGERPRINT_KEY);
-      storage.remove('dl_auto_identified_email');
-      storage.remove('dl_journey');
-      // see optOut() — withdrawn analytics consent must not leave 90-day
-      // marketing attribution at rest either.
-      storage.remove('dl_first_touch');
-      storage.remove('dl_last_touch');
-      this.attribution?.forgetSeenTwclid();
+      this.purgeAfterAnalyticsWithdrawal();
     } else {
       // (P3): grant → persist the in-memory anon id now (see onShopifyConsentChanged).
       this.identity.enablePersistence();
@@ -1651,6 +1633,33 @@ class Datalyr {
     if (this.consentTools) void this.container?.releaseHeldDestinations();
 
     this.log('Consent updated:', consent);
+  }
+
+  /**
+   * Analytics consent withdrawn (setConsent, or a consent banner under
+   * consent_tools): stop auto-identify and purge identity and attribution at rest.
+   */
+  private purgeAfterAnalyticsWithdrawal(): void {
+    this.autoIdentify?.destroy();
+    this.autoIdentify = undefined;
+    this.autoIdentifyStopped = true;
+    this.userProperties = {};
+    // D02: see optOut() — the in-flight encrypted hydration has to be
+    // invalidated too, or it restores the user we just purged.
+    this.identity.invalidateIdentity();
+    storage.remove('dl_user_traits');
+    // see optOut() — the plaintext id must go too.
+    storage.remove('dl_user_id');
+    storage.remove('dl_user_id_pii');
+    storage.remove('dl_user_id_kind');
+    storage.remove(IDENTIFY_FINGERPRINT_KEY);
+    storage.remove('dl_auto_identified_email');
+    storage.remove('dl_journey');
+    // see optOut() — withdrawn analytics consent must not leave 90-day
+    // marketing attribution at rest either.
+    storage.remove('dl_first_touch');
+    storage.remove('dl_last_touch');
+    this.attribution?.forgetSeenTwclid();
   }
 
   /**
@@ -2368,16 +2377,19 @@ class Datalyr {
     const shopifyMarketing = this.shopifyMarketingConsent();
     if (typeof shopifyAnalytics === 'boolean') consentSnapshot.analytics = shopifyAnalytics;
     if (typeof shopifyMarketing === 'boolean') consentSnapshot.marketing = shopifyMarketing;
-    // consent_tools: a detected banner answer fills only what nobody above answered.
+    if (Object.keys(consentSnapshot).length > 0) eventData.consent = consentSnapshot;
+    // consent_tools: the banner's answer goes in its own field; `consent` above is
+    // unchanged (server senders read it). Whether senders use this is an owner decision.
     if (this.consentTools) {
+      const detected: Record<string, unknown> = {};
       for (const key of ['analytics', 'marketing'] as const) {
-        if (typeof consentSnapshot[key] !== 'boolean' && typeof this.detectedConsent[key] === 'boolean'
-          && !(key === 'marketing' && consentSnapshot.sale === false)) {
-          consentSnapshot[key] = this.detectedConsent[key] as boolean;
-        }
+        if (typeof this.detectedConsent[key] === 'boolean') detected[key] = this.detectedConsent[key];
+      }
+      if (Object.keys(detected).length > 0) {
+        if (this.detectedConsent.source) detected.source = this.detectedConsent.source;
+        eventData.consent_detected = detected;
       }
     }
-    if (Object.keys(consentSnapshot).length > 0) eventData.consent = consentSnapshot;
 
     // Create payload using snake_case only (matches backend API and production script)
     const identityFields = this.identity.getIdentityFields();
@@ -2510,6 +2522,22 @@ class Datalyr {
     return typeof shopify !== 'boolean';
   }
 
+  /**
+   * consent_tools destination gate: the destination's rule against the effective
+   * consent; while a supported banner is on the page but has not answered (and
+   * nobody else answered marketing), rules that need marketing are not met.
+   * Off = always met.
+   */
+  private consentToolsGate(destination: string): boolean {
+    if (!this.consentTools) return true;
+    const rule = this.consentRules[destination];
+    const consent = this.effectiveConsent();
+    if (!consentRuleMet(rule, consent)) return false;
+    const needsMarketing = (rule ?? 'marketing') === 'marketing';
+    if (needsMarketing && consent.marketing === undefined && this.consentWatch?.waiting() === true) return false;
+    return true;
+  }
+
   /** consent_tools: each purpose by the precedence above (undefined = nobody answered). */
   private effectiveConsent(): ConsentPurposes {
     const detected = this.consentTools ? this.detectedConsent : {};
@@ -2536,13 +2564,24 @@ class Datalyr {
           if (!starting) this.onDetectedConsentChanged();
         });
         starting = false;
-        if (this.initialized && this.queue && !this.shouldTrack()) this.queue.setEnabled(false);
+        if (this.initialized && this.queue && !this.shouldTrack()) {
+          this.queue.setEnabled(false);
+          // Switched on after start with the banner already withdrawn: same purge as setConsent().
+          if (this.detectedDenies('analytics')) {
+            this.queue.clear();
+            this.queue.clearOffline();
+            this.purgeAfterAnalyticsWithdrawal();
+          }
+        }
       } else {
         this.consentWatch?.stop();
         this.consentWatch = null;
+        // Held pixel events are dropped, never released: they were captured under the banner's rules.
+        this.container?.dropHeldEvents();
         const had = Object.keys(this.detectedConsent).length > 0;
         this.detectedConsent = {};
         if (had) this.onDetectedConsentChanged();
+        else void this.container?.releaseHeldDestinations();
       }
     } catch (error) {
       this.log('Consent tools skipped:', error);
@@ -2579,6 +2618,8 @@ class Datalyr {
       } else {
         this.queue.clear();
         this.queue.clearOffline();
+        // The banner withdrew analytics: the same purge as a setConsent() withdrawal.
+        if (this.detectedDenies('analytics')) this.purgeAfterAnalyticsWithdrawal();
       }
       const marketing = this.consentAllowsMarketing();
       if ((!allowed || !marketing) && this.autoIdentify) {
