@@ -126,7 +126,7 @@ describe('X Pixel: loading and gating', () => {
     manager = await started();
     for (const platform of Object.keys(pending)) expect(manager.destinationPixelStatus(platform as any)).toBeUndefined();
     expect(Array.from(document.querySelectorAll('script[src]')).map((s) => (s as HTMLScriptElement).src)).toEqual([X_PIXEL_SCRIPT]);
-    expect(await manager.trackToPixels('purchase', { order_id: 'o1' }, 'e1')).toEqual(['x']);
+    expect(await manager.trackToPixels('signup_done', {}, 'e1')).toEqual(['x']);
   });
 
   test('no config, disabled, or a malformed pixel id: nothing loads', async () => {
