@@ -1266,10 +1266,13 @@ export class ContainerManager {
         allow_enhanced_conversions: config.enhanced_conversions !== false
       });
       // Google Ads accounts the browser conversions report to (only with
-      // `conversions` in the config): each needs its own config on the page.
-      for (const account of googleConversionAccounts(config.conversions)) {
-        if (account !== config.tag_id) {
-          gtag('config', account, { allow_enhanced_conversions: config.enhanced_conversions !== false });
+      // `conversions` in the config, and never for a DNT / GPC / US opt-out
+      // visitor): each needs its own config on the page. No page_view to it.
+      if (!destinationPrivacyOptOut()) {
+        for (const account of googleConversionAccounts(config.conversions)) {
+          if (account !== config.tag_id) {
+            gtag('config', account, { allow_enhanced_conversions: config.enhanced_conversions !== false, send_page_view: false });
+          }
         }
       }
       
@@ -1445,12 +1448,20 @@ export class ContainerManager {
               (gtag: any) => gtag('event', sanitizedEventName, { ...sanitizedProperties, send_to: tagId })));
           }
         } else if (host.gtag) {
-          host.gtag('event', sanitizedEventName, sanitizedProperties);
+          const conversions = pixels.google.conversions;
+          if (googleConversionAccounts(conversions).length > 0) {
+            // An Ads account is configured on the page for the conversions:
+            // keep the usual event on the main tag only.
+            host.gtag('event', sanitizedEventName, { ...sanitizedProperties, send_to: String(pixels.google.tag_id) });
+          } else {
+            host.gtag('event', sanitizedEventName, sanitizedProperties);
+          }
           delivered.add('google');
           // The Google Ads conversion with the server upload's transaction id
-          // (./google-conversion). Only for events a server sender mirrors.
-          const conversion = options.destinationPixels === false ? null
-            : googleConversionParams(pixels.google.conversions, { name: eventName, data: destinationData, eventId });
+          // (./google-conversion). Only for events a server sender mirrors, and
+          // never for a DNT / GPC / US opt-out visitor (as the destination pixels).
+          const conversion = options.destinationPixels === false || destinationPrivacyOptOut() ? null
+            : googleConversionParams(conversions, { name: eventName, data: destinationData });
           if (conversion) host.gtag('event', 'conversion', conversion);
         }
       } catch (error) {

@@ -9,8 +9,10 @@
  * where transaction_id is the Data Manager `transactionId` the server sends
  * for the same event (datalyr/datalyr postback/core/google-transaction-id.js;
  * this file is its TypeScript port). Google merges a browser and an uploaded
- * conversion only on the same transaction id; without an id the call is never
- * made (a blank one would merge unrelated conversions).
+ * conversion only on the same transaction id; the call is made only for an
+ * event with an order reference of at most 64 characters (never blank).
+ * Like the destination pixels it is never sent for a DNT / GPC / US opt-out
+ * visitor (destinationPrivacyOptOut, checked by the Container).
  *
  * The shared cases are ./google-transaction-id-cases.json, a byte-for-byte copy
  * of the server's postback/tests/fixtures/google-transaction-id-cases.json.
@@ -71,12 +73,17 @@ function resolveDataPath(data: unknown, path: string): unknown {
   return valueAtPath(data, path);
 }
 
+/** gtag's documented maximum for a conversion's transaction_id. */
+export const GOOGLE_TRANSACTION_ID_MAX = 64;
+
 /**
- * The server's transactionId for this event: the rule's mapped order id (the
- * last order path holding text), else the event's order id (first
- * GOOGLE_ORDER_ID_PATHS field holding text, trimmed), else the DATALYR event_id.
+ * The server's transactionId for this event when it is an order reference: the
+ * rule's mapped order id (the last order path holding text), else the event's
+ * order id (first GOOGLE_ORDER_ID_PATHS field holding text, trimmed). Never the
+ * DATALYR event id: a Google connection still on the legacy upload sends no id
+ * then, so the two sides could differ. Undefined also above 64 characters.
  */
-export function googleTransactionId(input: { data: unknown; orderPaths?: string[]; eventId?: string }): string | undefined {
+export function googleTransactionId(input: { data: unknown; orderPaths?: string[] }): string | undefined {
   let mapped: string | undefined;
   for (const path of input.orderPaths || []) {
     if (typeof path !== 'string') continue;
@@ -93,8 +100,9 @@ export function googleTransactionId(input: { data: unknown; orderPaths?: string[
       if (text) { orderId = text.trim(); break; }
     }
   }
-  const value = mapped || orderId || input.eventId;
-  return value ? String(value) : undefined;
+  const value = mapped || orderId;
+  const id = value ? String(value) : undefined;
+  return id && id.length <= GOOGLE_TRANSACTION_ID_MAX ? id : undefined;
 }
 
 /**
@@ -105,7 +113,7 @@ export function googleTransactionId(input: { data: unknown; orderPaths?: string[
  * conversion action's own value.
  */
 export function googleConversionParams(config: GoogleConversionConfig | undefined, event: {
-  name: string; data: unknown; eventId?: string;
+  name: string; data: unknown;
 }): Record<string, unknown> | null {
   const events = config?.events;
   if (!events || typeof events !== 'object' || !Object.prototype.hasOwnProperty.call(events, event.name)) return null;
@@ -113,7 +121,7 @@ export function googleConversionParams(config: GoogleConversionConfig | undefine
   if (typeof sendTo !== 'string' || !SEND_TO.test(sendTo)) return null;
   const orderPaths = config?.order_paths && Object.prototype.hasOwnProperty.call(config.order_paths, event.name)
     ? config.order_paths[event.name] : [];
-  const transactionId = googleTransactionId({ data: event.data, orderPaths: Array.isArray(orderPaths) ? orderPaths : [], eventId: event.eventId });
+  const transactionId = googleTransactionId({ data: event.data, orderPaths: Array.isArray(orderPaths) ? orderPaths : [] });
   if (!transactionId) return null;
   const params: Record<string, unknown> = { send_to: sendTo, transaction_id: transactionId };
   if (Array.isArray(config?.values) && config!.values.includes(event.name)) {
