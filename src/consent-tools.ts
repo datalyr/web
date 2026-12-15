@@ -27,8 +27,9 @@
  * Updates are seen at once through a wrapped dataLayer.push (polling stays as
  * the fallback).
  *
- * A supported banner that is on the page but has not answered yet is reported
- * by `waiting()`; the SDK then holds marketing destinations until it answers.
+ * A supported banner that is on the page and, by its own signal, still needs an
+ * answer here is reported by `pending()` (a tool without that signal yet: by
+ * `waiting()`, on the page with no answer); the SDK then holds marketing destinations until it answers.
  * At the poll cap the held events are dropped (`onCapWhileWaiting`) but the
  * destinations stay unloaded until the banner answers (its own change signal is
  * still subscribed). Residual window: a pixel that loaded before a banner's
@@ -55,7 +56,7 @@ export interface ConsentDetector {
   waiting?(): boolean;
   /**
    * Waiting, and the tool's own signal says consent is required here and not
-   * given yet (event marker only; holding uses waiting()). False when the tool
+   * given yet (event marker and browser holding). False when the tool
    * says no banner applies in this region or the visitor already responded.
    * Without such a signal (tool not loaded yet), waiting() decides.
    */
@@ -343,9 +344,12 @@ export function detectConsent(
   return out;
 }
 
-/** A supported banner is on the page but has not answered yet. */
+/**
+ * A supported banner still needs an answer here (the same check as the event
+ * marker, so browser holding and server senders agree): pendingBanners().
+ */
 export function bannerWaiting(banners: ConsentDetector[] = CONSENT_BANNERS): boolean {
-  return waitingBanners(banners).length > 0;
+  return pendingBanners(banners).length > 0;
 }
 
 /** Names of the supported banners on the page that have not answered yet (list order). */

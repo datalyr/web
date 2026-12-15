@@ -270,7 +270,7 @@ describe('consent_tools in the SDK', () => {
       expect(sent[0].event_data.consent_detected).toEqual({ analytics: true, marketing: true, source: 'site' });
     });
 
-    test('OneTrust shows no banner in this region: no pending marker', async () => {
+    test('OneTrust shows no banner in this region: pixels load and no pending marker (browser and server agree)', async () => {
       (window as any).OneTrust = { GetDomainData: () => ({ ShowAlertNotice: false }) };
       const enqueue = await start({ consent_tools: true });
       instance.track('signup');
@@ -278,6 +278,19 @@ describe('consent_tools in the SDK', () => {
       const sent = sentNamed(enqueue, 'signup');
       expect(sent).toHaveLength(1);
       expect(sent[0].event_data.consent_detected).toBeUndefined();
+      expect(inits(fbq)).toHaveLength(1);
+      expect(pageViews(fbq)).toHaveLength(1);
+    });
+
+    test('OneTrust unanswered: pixels held and the server marker is pending (browser and server agree)', async () => {
+      const enqueue = await start({ consent_tools: true });
+      instance.track('signup');
+      await settle();
+      const sent = sentNamed(enqueue, 'signup');
+      expect(sent).toHaveLength(1);
+      expect(sent[0].event_data.consent_detected).toEqual({ pending: true, source: 'onetrust' });
+      expect(inits(fbq)).toHaveLength(0);
+      expect(pageViews(fbq)).toHaveLength(0);
     });
 
     test('switch off with an unanswered banner: no consent_detected (as today)', async () => {

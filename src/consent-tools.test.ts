@@ -427,3 +427,12 @@ describe('pending (event marker): each tool own "consent required, not given" si
     w.stop();
   });
 });
+
+describe('bannerWaiting (browser holding) follows the same pending check as the marker', () => {
+  const { bannerWaiting: bw } = require('./consent-tools');
+  test('a banner that says no consent is needed here does not hold', () => {
+    expect(bw([{ name: 'fake', read: () => null, waiting: () => true, pending: () => false }])).toBe(false);
+    expect(bw([{ name: 'fake', read: () => null, waiting: () => true, pending: () => true }])).toBe(true);
+    expect(bw([{ name: 'fake', read: () => null, waiting: () => true }])).toBe(true);
+  });
+});
