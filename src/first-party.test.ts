@@ -13,7 +13,7 @@ import {
 } from './first-party';
 import { DestinationPixelsLoader, PIXELS_API, PIXELS_GLOBAL } from './destination-pixels';
 import { ReplayLoader } from './replay-loader';
-import { ContainerManager, GOOGLE_TAG_GATEWAY_TIMEOUT_MS } from './container';
+import { ContainerManager } from './container';
 
 const OWN = 'https://t.example.com/dl.js';
 const scripts = (part: string) => Array.from(document.querySelectorAll('script')).filter((s) => s.src.includes(part));
@@ -177,6 +177,26 @@ describe('module loaded but not registered (host answered with HTML 200)', () =>
   });
 });
 
+describe('no timer fallback for modules', () => {
+  test('dl.pixels slow on the own origin: no second script while it loads', () => {
+    jest.useFakeTimers();
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ first_party_modules: true });
+    void new DestinationPixelsLoader('1.11.0', 1000).get();
+    jest.advanceTimersByTime(15000);
+    expect(scripts('dl.pixels.').map((s) => s.src)).toEqual(['https://t.example.com/dl.pixels.1.11.0.js']);
+  });
+  test('dl.replay slow on the own origin: no second script while it loads', () => {
+    jest.useFakeTimers();
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ first_party_modules: true });
+    new ReplayLoader({ workspaceId: 'ws_pub', sdkVersion: '1.11.0', endpoint: 'https://replay.datalyr.com/replay',
+      getSessionId: () => 's', getVisitorId: () => 'a' } as any).sync('replay', '1.11.0');
+    jest.advanceTimersByTime(15000);
+    expect(scripts('dl.replay.').map((s) => s.src)).toEqual(['https://t.example.com/dl.replay.1.11.0.js']);
+  });
+});
+
 describe('dl.replay module', () => {
   const ctx = {
     workspaceId: 'ws_pub', sdkVersion: '1.11.0', endpoint: 'https://replay.datalyr.com/replay',
@@ -252,21 +272,27 @@ describe('Google tag', () => {
     expect(scripts('/gtg/')).toHaveLength(1);
     m.cleanupAllIframes();
   });
-  test('gateway still loading at the timeout (3 s): googletagmanager.com, a late gateway load is ignored', () => {
+  test('gateway slow: no timer fallback (one Google tag only), its late load counts', async () => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ google_tag_gateway: true });
+    const m = await container();
     jest.useFakeTimers();
-    const onload = jest.fn();
-    const gateway = appendScriptWithFallback('https://t.example.com/gtg/G-ABC123/?id=G-ABC123',
-      'https://www.googletagmanager.com/gtag/js?id=G-ABC123', () => undefined,
-      { onload, verify: () => false, timeoutMs: GOOGLE_TAG_GATEWAY_TIMEOUT_MS });
-    expect(GOOGLE_TAG_GATEWAY_TIMEOUT_MS).toBe(3000);
-    jest.advanceTimersByTime(GOOGLE_TAG_GATEWAY_TIMEOUT_MS - 1);
+    jest.advanceTimersByTime(15000);
     expect(scripts('gtag/js')).toHaveLength(0);
-    jest.advanceTimersByTime(1);
+    (window as any).google_tag_manager = { 'G-ABC123': {} };
+    load(scripts('/gtg/')[0]);
+    expect(scripts('gtag/js')).toHaveLength(0);
+    expect(scripts('/gtg/')).toHaveLength(1);
+    m.cleanupAllIframes();
+  });
+  test('gateway 502 after a long wait: googletagmanager.com once, on the error', async () => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ google_tag_gateway: true });
+    const m = await container();
+    jest.useFakeTimers();
+    jest.advanceTimersByTime(10000);
+    fail(scripts('/gtg/')[0]);
     expect(scripts('gtag/js')).toHaveLength(1);
-    load(gateway); // late: ignored
-    expect(scripts('gtag/js')).toHaveLength(1);
-    expect(onload).not.toHaveBeenCalled();
-    load(scripts('gtag/js')[0]);
-    expect(onload).toHaveBeenCalledTimes(1);
+    m.cleanupAllIframes();
   });
 });

@@ -87,17 +87,16 @@ export function googleTagGatewayUrl(tagId: unknown): string | null {
 /**
  * Append a script; when `fallbackSrc` is given and the first load errors, try
  * it once (a new script element). onerror runs only when no load is left.
- * With a fallback, two more reasons to fall back once:
- * - `verify`: the first script loaded but did not register (e.g. a host that
- *   answers every path with an HTML page and status 200);
- * - `timeoutMs`: the first script has neither loaded nor failed by then (a
- *   late first load is ignored).
+ * With a fallback, `verify` is a second reason to fall back once: the first
+ * script loaded but did not register (e.g. a host that answers every path with
+ * an HTML page and status 200). Never on a timer: a slow first load that still
+ * runs would duplicate the module (the edge answers 502 after 10 s, an error).
  */
 export function appendScriptWithFallback(
   src: string,
   fallbackSrc: string | null,
   setup: (script: HTMLScriptElement) => void,
-  handlers: { onload?: () => void; onerror?: () => void; verify?: () => boolean; timeoutMs?: number } = {},
+  handlers: { onload?: () => void; onerror?: () => void; verify?: () => boolean } = {},
   parent: HTMLElement = document.head || document.documentElement,
 ): HTMLScriptElement {
   const script = document.createElement('script');
@@ -105,7 +104,6 @@ export function appendScriptWithFallback(
   setup(script);
   const canFallBack = !!fallbackSrc && fallbackSrc !== src;
   let settled = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const verified = (): boolean => {
     if (!canFallBack || !handlers.verify) return true;
     try { return handlers.verify() === true; } catch { return false; }
@@ -113,7 +111,6 @@ export function appendScriptWithFallback(
   const finish = (ok: boolean) => {
     if (settled) return;
     settled = true;
-    if (timer !== undefined) clearTimeout(timer);
     if (ok) { handlers.onload?.(); return; }
     if (canFallBack) {
       try { script.remove(); } catch { /* ignore */ }
@@ -124,10 +121,6 @@ export function appendScriptWithFallback(
   };
   script.onload = () => finish(verified());
   script.onerror = () => finish(false);
-  if (canFallBack && handlers.timeoutMs && handlers.timeoutMs > 0) {
-    // Still loading at the deadline: the usual host now, unless the module is already there.
-    timer = setTimeout(() => finish(!!handlers.verify && verified()), handlers.timeoutMs);
-  }
   parent.appendChild(script);
   return script;
 }
