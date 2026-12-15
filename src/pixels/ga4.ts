@@ -150,7 +150,6 @@ export class Ga4Tag {
   private measurementId: string | null = null;
   /** Our config's params object: identifies our own config call in dataLayer. */
   private ownConfig: Record<string, unknown> | null = null;
-  private fallback: ((...args: unknown[]) => void) | null = null;
   private companion = false;
   private pendingLogged = false;
 
@@ -158,11 +157,19 @@ export class Ga4Tag {
     return this.companion;
   }
 
-  /** window.gtag if anything put one there (ours, the Google tag's, a replacement), else our own queue function. */
-  private gtag(): ((...args: unknown[]) => void) | null {
-    const current = (window as any).gtag;
-    if (typeof current === 'function') return current;
-    return this.fallback;
+  /**
+   * Our own gtag commands. Always pushed to window.dataLayer as an `arguments`
+   * object, exactly as Google's snippet does: gtag.js acts on `arguments`
+   * entries only, and a page's window.gtag (the Container's Google tag stub, a
+   * consent tool) may push plain Arrays, which gtag.js ignores. gtag.js reads
+   * the dataLayer however window.gtag is defined, and applies consent mode itself.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  private command(_name: string, _target: unknown, _params?: unknown): void {
+    const host = window as any;
+    host.dataLayer = host.dataLayer || [];
+    // eslint-disable-next-line prefer-rest-params
+    host.dataLayer.push(arguments);
   }
 
   async load(config: Ga4PixelConfig, ctx: PixelLoadContext): Promise<PixelLoadStatus> {
@@ -180,15 +187,17 @@ export class Ga4Tag {
     }
     const host = window as any;
     host.dataLayer = host.dataLayer || [];
-    // The standard gtag queue function, used only when the page has none.
-    this.fallback = function gtag() {
-      // eslint-disable-next-line prefer-rest-params
-      host.dataLayer.push(arguments);
-    };
     const gtagLoaded = !!document.querySelector(`script[src^="${GA4_GTAG_SCRIPT}"]`);
-    if (typeof host.gtag !== 'function') host.gtag = this.fallback;
+    // The standard gtag queue function for the page, only when it has none.
+    // Our own commands never go through window.gtag (see command()).
+    if (typeof host.gtag !== 'function') {
+      host.gtag = function gtag() {
+        // eslint-disable-next-line prefer-rest-params
+        host.dataLayer.push(arguments);
+      };
+    }
     if (!gtagLoaded) {
-      this.gtag()!('js', new Date());
+      this.command('js', new Date());
       const script = document.createElement('script');
       script.async = true;
       script.src = `${GA4_GTAG_SCRIPT}?id=${encodeURIComponent(measurementId)}`;
@@ -196,7 +205,7 @@ export class Ga4Tag {
       document.head.appendChild(script);
     }
     const params: Record<string, unknown> = { groups: GA4_GROUP };
-    this.gtag()!('config', measurementId, params);
+    this.command('config', measurementId, params);
     this.ownConfig = params;
     this.measurementId = measurementId;
     ctx.log('GA4 tag initialized', measurementId, gtagLoaded ? '(reusing the page\'s gtag.js)' : '');
@@ -222,9 +231,7 @@ export class Ga4Tag {
     const ruleCurrency = Object.prototype.hasOwnProperty.call(currencies, event.name) ? currencies[event.name] : undefined;
     const parameters = ga4PurchaseParameters(event.properties, { transactionId, sendValue, ruleCurrency, data: event.data, measurementId });
     if (!parameters) return false;
-    const gtag = this.gtag();
-    if (!gtag) return false;
-    gtag('event', 'purchase', parameters);
+    this.command('event', 'purchase', parameters);
     // Delivered once gtag.js has run (it registers google_tag_manager); until
     // then the call waits in dataLayer and is not reported delivered.
     if (!(window as any).google_tag_manager) {

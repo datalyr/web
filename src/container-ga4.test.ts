@@ -22,6 +22,10 @@ function calls(): unknown[][] {
   const layer = (window as any).dataLayer;
   return Array.isArray(layer) ? layer.map((entry: ArrayLike<unknown>) => Array.from(entry)) : [];
 }
+/** Raw: gtag.js acts only on `arguments` entries, so ours must be exactly that (never normalised here). */
+const isArguments = (entry: unknown) => Object.prototype.toString.call(entry) === '[object Arguments]';
+const rawOurs = () => ((window as any).dataLayer as unknown[]).filter((entry: any) =>
+  (entry?.[0] === 'config' && entry?.[1] === MID) || (entry?.[0] === 'event' && entry?.[1] === 'purchase'));
 const purchases = () => calls().filter((call) => call[0] === 'event' && call[1] === 'purchase');
 const gtagScripts = () => Array.from(document.querySelectorAll('script')).map((s) => s.src).filter((src) => src.startsWith(GA4_GTAG_SCRIPT));
 
@@ -75,6 +79,31 @@ describe('GA4 tag: loading', () => {
     expect(await manager.destinationPixelStatus('ga4')).toBe('loaded');
     expect(gtagScripts()).toEqual([`${GA4_GTAG_SCRIPT}?id=AW-123456`]);
     expect(calls().filter((c) => c[0] === 'config').map((c) => c[1])).toEqual(['AW-123456', MID]);
+  });
+
+  test("the Container's Google tag stub pushes plain Arrays: our config and purchase still go in as `arguments` objects", async () => {
+    respond({ google: { enabled: true, tag_id: 'AW-123456' }, ...ga4() });
+    manager = await started();
+    gtagRuns();
+    expect(await manager.trackToPixels('purchase', { order_id: 'Ord-9', value: 20, currency: 'USD' }, 'e1')).toContain('ga4');
+    const ours = rawOurs();
+    expect(ours.map((entry: any) => entry[0])).toEqual(['config', 'event']);
+    for (const entry of ours) {
+      expect(isArguments(entry)).toBe(true);
+      expect(Array.isArray(entry)).toBe(false);
+    }
+  });
+
+  test("an Array-pushing window.gtag (any page's) never carries our commands", async () => {
+    (window as any).dataLayer = [];
+    (window as any).gtag = function gtag(...args: unknown[]) { (window as any).dataLayer.push(args); };
+    respond(ga4());
+    manager = await started();
+    gtagRuns();
+    await manager.trackToPixels('purchase', { order_id: 'Ord-8', value: 20, currency: 'USD' }, 'e1');
+    const ours = rawOurs();
+    expect(ours).toHaveLength(2);
+    expect(ours.every(isArguments)).toBe(true);
   });
 
   test("the site already configures this measurement id: companion, no config and no sends from us", async () => {
@@ -147,14 +176,18 @@ describe('GA4 tag: sending', () => {
     expect(purchases()).toEqual([]);
   });
 
-  test('window.gtag replaced after load (gtag.js, a consent tool): sends through the replacement', async () => {
+  test('window.gtag replaced after load (gtag.js, a consent tool): our purchase still lands in dataLayer as `arguments`', async () => {
     respond(ga4());
     manager = await started();
     gtagRuns();
     const seen: unknown[][] = [];
     (window as any).gtag = (...args: unknown[]) => { seen.push(args); };
     await manager.trackToPixels('purchase', { order_id: 'Ord-3', value: 20, currency: 'USD' }, 'e1');
-    expect(seen).toEqual([['event', 'purchase', { send_to: MID, transaction_id: 'Ord-3', value: 20, currency: 'USD' }]]);
+    expect(seen).toEqual([]);
+    const sent = rawOurs().filter((entry: any) => entry[0] === 'event');
+    expect(sent).toHaveLength(1);
+    expect(isArguments(sent[0])).toBe(true);
+    expect(Array.from(sent[0] as ArrayLike<unknown>)).toEqual(['event', 'purchase', { send_to: MID, transaction_id: 'Ord-3', value: 20, currency: 'USD' }]);
   });
 });
 
