@@ -353,3 +353,77 @@ describe('waitingBanners', () => {
     expect(waitingBanners([b])).toEqual([]);
   });
 });
+
+describe('pending (event marker): each tool's own "consent required, not given" signal', () => {
+  const { oneTrust: ot, cookiebot: cb, usercentrics: uc, cookieYes: cy, didomi: dd, pendingBanners, watchConsentTools: watch, CONSENT_POLL_CAP_MS: CAP } = require('./consent-tools');
+  afterEach(() => {
+    for (const key of ['OneTrust', 'OptanonActiveGroups', 'Cookiebot', 'UC_UI', 'getCkyConsent', 'Didomi']) delete (window as any)[key];
+    document.cookie = 'cookieyes-consent=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+    jest.useRealTimers();
+  });
+
+  test('OneTrust: pending while loaded and unanswered; not when no banner in the region or the box was closed', () => {
+    (window as any).OneTrust = {};
+    expect(ot.pending()).toBe(true);
+    (window as any).OneTrust = { GetDomainData: () => ({ ShowAlertNotice: false }) };
+    expect(ot.pending()).toBe(false);
+    (window as any).OneTrust = { IsAlertBoxClosed: () => true };
+    expect(ot.pending()).toBe(false);
+    (window as any).OptanonActiveGroups = ',C0001,C0002,';
+    (window as any).OneTrust = {};
+    expect(ot.pending()).toBe(false);
+  });
+
+  test('Cookiebot: not pending after a response or when no law applies here', () => {
+    (window as any).Cookiebot = {};
+    expect(cb.pending()).toBe(true);
+    (window as any).Cookiebot = { hasResponse: true };
+    expect(cb.pending()).toBe(false);
+    (window as any).Cookiebot = { regulations: { gdprApplies: false, ccpaApplies: false, lgpdApplies: false } };
+    expect(cb.pending()).toBe(false);
+    (window as any).Cookiebot = { regulations: { gdprApplies: true, ccpaApplies: false } };
+    expect(cb.pending()).toBe(true);
+  });
+
+  test('Usercentrics: not pending when isConsentRequired() is false', () => {
+    (window as any).UC_UI = {};
+    expect(uc.pending()).toBe(true);
+    (window as any).UC_UI = { isConsentRequired: () => false };
+    expect(uc.pending()).toBe(false);
+  });
+
+  test('Didomi: not pending when shouldConsentBeCollected() is false', () => {
+    (window as any).Didomi = {};
+    expect(dd.pending()).toBe(true);
+    (window as any).Didomi = { shouldConsentBeCollected: () => false };
+    expect(dd.pending()).toBe(false);
+  });
+
+  test('CookieYes: not pending after the visitor acted (API or consent cookie)', () => {
+    (window as any).getCkyConsent = () => ({});
+    expect(cy.pending()).toBe(true);
+    (window as any).getCkyConsent = () => ({ isUserActionCompleted: true });
+    expect(cy.pending()).toBe(false);
+    (window as any).getCkyConsent = () => ({});
+    document.cookie = 'cookieyes-consent=consentid:x,consent:no,action:yes; path=/';
+    expect(cy.pending()).toBe(false);
+  });
+
+  test('a tool without its own signal falls back to waiting()', () => {
+    expect(pendingBanners([{ name: 'fake', read: () => null, waiting: () => true }])).toEqual(['fake']);
+    expect(pendingBanners([{ name: 'fake', read: () => null, waiting: () => true, pending: () => false }])).toEqual([]);
+  });
+
+  test('the marker stays for the page after the watch cap while the banner is still unanswered', () => {
+    jest.useFakeTimers();
+    let clock = 0;
+    const detector = { name: 'fake', read: () => null, waiting: () => true };
+    const w = watch(jest.fn(), { banners: [detector], google: { name: 'g', read: () => null }, now: () => clock, onCapWhileWaiting: jest.fn() });
+    expect(w.pendingSources()).toEqual(['fake']);
+    clock = CAP + 1;
+    jest.advanceTimersByTime(5000);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(w.pendingSources()).toEqual(['fake']);
+    w.stop();
+  });
+});

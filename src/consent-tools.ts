@@ -53,6 +53,13 @@ export interface ConsentDetector {
   read(): ConsentPurposes | null;
   /** The tool is on the page (script or global) but has not answered yet. */
   waiting?(): boolean;
+  /**
+   * Waiting, and the tool's own signal says consent is required here and not
+   * given yet (event marker only; holding uses waiting()). False when the tool
+   * says no banner applies in this region or the visitor already responded.
+   * Without such a signal (tool not loaded yet), waiting() decides.
+   */
+  pending?(): boolean;
   /** Subscribe to the tool's change signal; returns an unsubscribe (best effort). */
   listen?(onChange: () => void): () => void;
 }
@@ -104,6 +111,14 @@ export const oneTrust: ConsentDetector = {
     const answered = typeof groups === 'string' && groups.replace(/,/g, '').trim() !== '';
     return !answered && waitingFor(['OneTrust', 'OptanonWrapper'], /otSDKStub|cookielaw\.org|onetrust/i, () => null);
   },
+  pending() {
+    if (!oneTrust.waiting!()) return false;
+    const ot = w().OneTrust;
+    // Geolocation rule with no banner for this region, or the banner was closed.
+    if (ot && typeof ot.GetDomainData === 'function' && ot.GetDomainData()?.ShowAlertNotice === false) return false;
+    if (ot && typeof ot.IsAlertBoxClosed === 'function' && ot.IsAlertBoxClosed() === true) return false;
+    return true;
+  },
   listen(onChange) {
     const off = onWindowEvents(['OneTrustGroupsUpdated'], window, onChange);
     let live = true;
@@ -124,6 +139,16 @@ export const cookiebot: ConsentDetector = {
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
   waiting() { return waitingFor(['Cookiebot'], /consent\.cookiebot\.(com|eu)/i, () => cookiebot.read()); },
+  pending() {
+    if (!cookiebot.waiting!()) return false;
+    const cb = w().Cookiebot;
+    if (cb?.hasResponse === true) return false;
+    // No consent law applies in this region (every regulations.*Applies false): no banner.
+    const reg = cb?.regulations;
+    const laws = reg && typeof reg === 'object' ? Object.keys(reg).filter((k) => /Applies$/.test(k)) : [];
+    if (laws.length > 0 && laws.every((k) => reg[k] === false)) return false;
+    return true;
+  },
   listen(onChange) {
     return onWindowEvents(['CookiebotOnAccept', 'CookiebotOnDecline', 'CookiebotOnConsentReady', 'CookiebotOnLoad'], window, onChange);
   },
@@ -147,6 +172,12 @@ export const usercentrics: ConsentDetector = {
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
   waiting() { return waitingFor(['UC_UI'], /usercentrics\.eu/i, () => usercentrics.read()); },
+  pending() {
+    if (!usercentrics.waiting!()) return false;
+    const uc = w().UC_UI;
+    if (uc && typeof uc.isConsentRequired === 'function' && uc.isConsentRequired() === false) return false;
+    return true;
+  },
   listen(onChange) {
     return onWindowEvents(['ucEvent', 'UC_UI_CMP_EVENT', 'UC_UI_INITIALIZED'], window, onChange);
   },
@@ -163,6 +194,16 @@ export const cookieYes: ConsentDetector = {
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
   waiting() { return waitingFor(['getCkyConsent'], /cookieyes\.com/i, () => cookieYes.read()); },
+  pending() {
+    if (!cookieYes.waiting!()) return false;
+    try {
+      const get = w().getCkyConsent;
+      if (typeof get === 'function' && get()?.isUserActionCompleted === true) return false;
+    } catch { /* fall back to the cookie */ }
+    // CookieYes' own consent cookie records a response as `action:yes`.
+    try { if (/(?:^|;\s*)cookieyes-consent=[^;]*action:yes/.test(document.cookie)) return false; } catch { /* no cookie access */ }
+    return true;
+  },
   listen(onChange) {
     return onWindowEvents(['cookieyes_consent_update', 'cookieyes_banner_load'], document, onChange);
   },
@@ -184,6 +225,12 @@ export const didomi: ConsentDetector = {
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
   waiting() { return waitingFor(['Didomi', 'didomiConfig'], /privacy-center\.org/i, () => didomi.read()); },
+  pending() {
+    if (!didomi.waiting!()) return false;
+    const d = w().Didomi;
+    if (d && typeof d.shouldConsentBeCollected === 'function' && d.shouldConsentBeCollected() === false) return false;
+    return true;
+  },
   listen(onChange) {
     const win = w();
     // Only on pages that use Didomi: never create these globals elsewhere.
@@ -306,6 +353,17 @@ export function waitingBanners(banners: ConsentDetector[] = CONSENT_BANNERS): st
   return banners.filter((d) => { try { return d.waiting?.() === true; } catch { return false; } }).map((d) => d.name);
 }
 
+/**
+ * Names of the banners whose own signal says consent is required here and not
+ * given yet (the event marker). A tool without such a signal counts as pending
+ * while waiting() (on the page, no answer).
+ */
+export function pendingBanners(banners: ConsentDetector[] = CONSENT_BANNERS): string[] {
+  return banners.filter((d) => {
+    try { return d.pending ? d.pending() === true : d.waiting?.() === true; } catch { return false; }
+  }).map((d) => d.name);
+}
+
 /** Poll timing: fast while tools load, then slow; stops after the cap. */
 export const CONSENT_POLL_FAST_MS = 1000;
 export const CONSENT_POLL_FAST_FOR_MS = 30 * 1000;
@@ -325,7 +383,7 @@ export function watchConsentTools(
     /** The poll cap passed while a banner was still on the page without an answer. */
     onCapWhileWaiting?: () => void;
   } = {},
-): { current: () => DetectedConsent; waiting: () => boolean; waitingSources: () => string[]; stop: () => void } {
+): { current: () => DetectedConsent; waiting: () => boolean; pendingSources: () => string[]; stop: () => void } {
   const banners = options.banners ?? CONSENT_BANNERS;
   const google = options.google ?? googleConsentMode;
   const now = options.now ?? (() => Date.now());
@@ -379,7 +437,8 @@ export function watchConsentTools(
   return {
     current: () => current,
     waiting,
-    waitingSources: () => (stopped ? [] : waitingBanners(banners)),
+    // Live and not bounded by the cap, like waiting(): stable for the page until the banner answers.
+    pendingSources: () => (stopped ? [] : pendingBanners(banners)),
     stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);

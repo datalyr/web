@@ -251,6 +251,35 @@ describe('consent_tools in the SDK', () => {
       expect(sent[0].event_data.consent_detected).toEqual({ analytics: true, marketing: true, source: 'onetrust' });
     });
 
+    test('site setConsent({ marketing: true }) while the banner is unanswered: no pending, the site answer', async () => {
+      const enqueue = await start({ consent_tools: true }, (i) => i.setConsent({ marketing: true }));
+      instance.track('signup');
+      await settle();
+      const sent = sentNamed(enqueue, 'signup');
+      expect(sent).toHaveLength(1);
+      expect(sent[0].event_data.consent_detected).toEqual({ marketing: true, source: 'site' });
+    });
+
+    test('the final answer wins over the banner: setConsent overrides a banner decline', async () => {
+      (window as any).OptanonActiveGroups = ',C0001,C0002,';
+      const enqueue = await start({ consent_tools: true }, (i) => i.setConsent({ analytics: true, marketing: true }));
+      instance.track('signup');
+      await settle();
+      const sent = sentNamed(enqueue, 'signup');
+      expect(sent).toHaveLength(1);
+      expect(sent[0].event_data.consent_detected).toEqual({ analytics: true, marketing: true, source: 'site' });
+    });
+
+    test('OneTrust shows no banner in this region: no pending marker', async () => {
+      (window as any).OneTrust = { GetDomainData: () => ({ ShowAlertNotice: false }) };
+      const enqueue = await start({ consent_tools: true });
+      instance.track('signup');
+      await settle();
+      const sent = sentNamed(enqueue, 'signup');
+      expect(sent).toHaveLength(1);
+      expect(sent[0].event_data.consent_detected).toBeUndefined();
+    });
+
     test('switch off with an unanswered banner: no consent_detected (as today)', async () => {
       const enqueue = await start({ consent_tools: false });
       instance.track('signup');
