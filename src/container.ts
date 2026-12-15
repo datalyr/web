@@ -391,6 +391,15 @@ export interface PixelConfig {
     /** DATALYR event name → Insight Tag conversion id, from active website LinkedIn rules. */
     events?: Record<string, string>;
   };
+  /** Registered ahead of their pixels (p18). The Container ignores these keys
+   *  until each platform's module and its start call land; ingest names them
+   *  only once that destination's gate is on. Event maps: DATALYR event name →
+   *  the platform's event name, from active website rules. */
+  pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
+  reddit?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
+  microsoft?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
+  ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
+  snapchat?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
 }
 
 export class ContainerManager {
