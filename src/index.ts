@@ -24,7 +24,7 @@ import {
   replayEarlyCall,
   type EarlyCall,
 } from './early-queue';
-import { fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
@@ -289,6 +289,9 @@ class Datalyr {
       this.replay?.sessionChanged(sessionId);
       if (this.initialized) this.syncReplay();
     });
+    // extra_link_signals remembered from a recent config (fast-pageview.ts store, 12 h),
+    // so the landing capture below already sees it; the arriving config then decides.
+    this.extraLinkSignals = extraLinkSignalsRemembered(this.config.workspaceId);
     this.attribution = new AttributionManager({
       attributionWindow: this.config.attributionWindow,
       trackedParams: this.config.trackedParams,
@@ -750,6 +753,8 @@ class Datalyr {
         applyRemoteConfig(this.config, remote, this.explicitConfigKeys);
         rememberFastFirstPageView(this.config.workspaceId, remote);
         this.extraLinkSignals = remote?.extra_link_signals === true;
+        // Switch on now but not at the landing capture: add the landing URL's ids to this visit.
+        if (this.extraLinkSignals && this.shouldTrack()) this.attribution?.applyLateExtraLinkSignals();
         if (this.config.privacyMode === 'strict') this.config.autoIdentify = false;
         // A container started late (Shopify consent) delivers replay only here.
         if (this.initialized) this.syncReplay(remote ?? undefined);

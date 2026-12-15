@@ -8,6 +8,7 @@
  */
 import { AttributionManager, parseGa4SessionId, readGa4Session, readSegmentAnonymousId } from './attribution';
 import { cookies } from './storage';
+import { extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView } from './fast-pageview';
 
 function setPage(search: string, referrer = ''): void {
   window.history.replaceState({}, '', '/' + (search || ''));
@@ -193,5 +194,108 @@ describe('switch on: marketing declined', () => {
       expect(touch).not.toHaveProperty('igshid');
       expect(touch.clickId).toBeUndefined();
     }
+  });
+});
+
+describe('switch arriving after the landing capture', () => {
+  function stored(key: 'first' | 'last'): any {
+    return JSON.parse(localStorage.getItem(`dl_dl_${key}_touch`) || 'null');
+  }
+  function lateManager(marketing = true): { m: AttributionManager; turnOn: () => void } {
+    let on = false;
+    const m = new AttributionManager({ marketingAllowed: () => marketing, extraLinkSignals: () => on });
+    return { m, turnOn: () => { on = true; } };
+  }
+
+  test('adds the landing URL ids to the visit, even after an SPA navigation', () => {
+    setPage('?utm_source=news&tblcid=tb1&igshid=ig1');
+    const { m, turnOn } = lateManager();
+    m.getAttributionData(); // landing capture, switch not known yet
+    expect(stored('last').tblcid).toBeUndefined();
+    setPage('?p=pricing'); // SPA navigation
+    m.clearCache();
+    turnOn();
+    m.applyLateExtraLinkSignals();
+    for (const key of ['first', 'last'] as const) {
+      expect(stored(key)).toMatchObject({ tblcid: 'tb1', igshid: 'ig1', clickId: 'tb1', clickIdType: 'tblcid', utm_source: 'news' });
+    }
+    const next = m.getAttributionData();
+    expect(next.tblcid).toBe('tb1');
+  });
+
+  test('a landing with only a new click id becomes the visit touch', () => {
+    setPage('?mgidcid=mg1');
+    const { m, turnOn } = lateManager();
+    m.getAttributionData();
+    expect(stored('last')).toBeNull();
+    turnOn();
+    m.applyLateExtraLinkSignals();
+    expect(stored('last')).toMatchObject({ mgidcid: 'mg1', clickIdType: 'mgidcid', source: 'mgid', medium: 'cpc' });
+    expect(stored('first')).toMatchObject({ mgidcid: 'mg1', source: 'mgid' });
+  });
+
+  test('never outranks the click id already on the visit', () => {
+    setPage('?fbclid=fb1&tblcid=tb1');
+    const { m, turnOn } = lateManager();
+    m.getAttributionData();
+    turnOn();
+    m.applyLateExtraLinkSignals();
+    expect(stored('last')).toMatchObject({ clickId: 'fb1', clickIdType: 'fbclid', source: 'facebook', tblcid: 'tb1' });
+  });
+
+  test('switch still off, or marketing declined: stored touches unchanged', () => {
+    setPage('?utm_source=news&tblcid=tb1');
+    const off = lateManager();
+    off.m.getAttributionData();
+    const before = localStorage.getItem('dl_dl_last_touch');
+    off.m.applyLateExtraLinkSignals();
+    expect(localStorage.getItem('dl_dl_last_touch')).toBe(before);
+
+    clearAll();
+    const declined = lateManager(false);
+    declined.m.getAttributionData();
+    const beforeDeclined = localStorage.getItem('dl_dl_last_touch');
+    declined.turnOn();
+    declined.m.applyLateExtraLinkSignals();
+    expect(localStorage.getItem('dl_dl_last_touch')).toBe(beforeDeclined);
+  });
+});
+
+describe('switch remembered from an earlier load', () => {
+  type SdkModule = typeof import('./index');
+  function loadSdk(): SdkModule {
+    let sdk!: SdkModule;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      sdk = require('./index') as SdkModule;
+    });
+    return sdk;
+  }
+  const WS = 'ws-link-signals';
+  const config = {
+    workspaceId: WS, enableContainer: false, enableFingerprinting: false, enablePerformanceTracking: false,
+    trackPageViews: false, trackSPA: false, stripePaymentLinks: false, stripeCheckoutSessions: false, inAppHandoff: false,
+  };
+  let instance: any;
+  afterEach(() => { instance?.destroy(); instance = undefined; delete (window as any).datalyr; jest.restoreAllMocks(); });
+
+  async function bootAndReadLastTouch(): Promise<any> {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    setPage('?utm_source=news&tblcid=tb1');
+    instance = loadSdk().createDatalyrInstance();
+    instance.init(config); // the landing capture runs inside init
+    return JSON.parse(localStorage.getItem('dl_dl_last_touch') || 'null');
+  }
+
+  test('a recent config with the switch on: the landing capture at init sees it', async () => {
+    rememberFastFirstPageView(WS, { extra_link_signals: true });
+    expect(extraLinkSignalsRemembered(WS)).toBe(true);
+    expect(fastFirstPageViewRemembered(WS)).toBe(false); // one switch does not turn on the other
+    expect((await bootAndReadLastTouch()).tblcid).toBe('tb1');
+  });
+
+  test('nothing remembered: the landing capture is unchanged', async () => {
+    expect((await bootAndReadLastTouch()).tblcid).toBeUndefined();
   });
 });

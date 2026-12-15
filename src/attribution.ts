@@ -138,6 +138,12 @@ export class AttributionManager {
     '_kx',      // Klaviyo
   ];
   private extraLinkSignalsFn?: () => boolean;
+  // The landing URL's params, kept in memory for the page (queryParamsCache is cleared
+  // on SPA navigation), so ids the switch enables can still be read from the landing
+  // URL when the switch only becomes known after the landing capture.
+  private landingParams: Record<string, string> | null = null;
+  private landingTouchStored = { first: false, last: false };
+  private lateExtrasApplied = false;
   // live marketing-consent predicate. Absent = allowed (preserves today's behavior);
   // returns false ONLY on an explicit decline (Shopify marketing:false / setConsent
   // marketing|sale=false), and is re-evaluated per event so a later grant restores capture.
@@ -231,6 +237,68 @@ export class AttributionManager {
   }
 
   /**
+   * extra_link_signals turned on after the landing capture (the switch arrives with
+   * /container-scripts): read the switch's ids from the landing URL kept in memory and
+   * add them to this visit's stored touches. Same precedence as a capture with the
+   * switch on (an existing click id is never replaced); consent scoping as in
+   * touchForStorage. Once per page; no-op while the switch is off or before any
+   * landing capture. Cookies need nothing here: they are read on every event.
+   */
+  applyLateExtraLinkSignals(): void {
+    if (this.lateExtrasApplied || !this.landingParams || !this.extraLinkSignalsOn()) return;
+    // Under a marketing decline none of these ids is kept at rest (touchForStorage).
+    if (!this.isMarketingAllowed()) return;
+    this.lateExtrasApplied = true;
+    try {
+      const saved = this.queryParamsCache;
+      let landing: Attribution;
+      try {
+        this.queryParamsCache = this.landingParams;
+        landing = this.captureAttribution();
+      } finally {
+        this.queryParamsCache = saved;
+      }
+      const extraKeys = [...this.EXTRA_CLICK_IDS, ...this.EXTRA_NON_EVIDENCE_IDS, 'obclid'];
+      if (!extraKeys.some((k) => landing[k])) return;
+      const extraIsClick = !!landing.clickIdType
+        && (this.EXTRA_CLICK_IDS.includes(landing.clickIdType)
+          || (landing.clickIdType === 'obclid' && !this.landingParams.obclid));
+
+      const merge = (stored: Attribution): Attribution => {
+        const merged: Attribution = { ...stored };
+        for (const k of extraKeys) {
+          if (landing[k] && !merged[k]) merged[k] = landing[k];
+        }
+        if (!merged.clickId && extraIsClick) {
+          merged.clickId = landing.clickId;
+          merged.clickIdType = landing.clickIdType;
+          merged.source = landing.source;
+          merged.medium = landing.medium;
+        }
+        return this.touchForStorage(merged);
+      };
+
+      const last = this.getLastTouch();
+      if (this.landingTouchStored.last && last) {
+        storage.set('dl_last_touch', merge(last));
+      } else if (extraIsClick) {
+        // The landing had no signal before the switch; its new click id is one now.
+        this.storeLastTouch(this.touchForStorage(landing));
+        this.landingTouchStored.last = true;
+      }
+      const first = this.getFirstTouch();
+      if (this.landingTouchStored.first && first) {
+        storage.set('dl_first_touch', merge(first));
+      } else if (!first && extraIsClick) {
+        this.storeFirstTouch(this.touchForStorage(landing));
+        this.landingTouchStored.first = true;
+      }
+    } catch {
+      // never breaks tracking
+    }
+  }
+
+  /**
    * Clear query params cache (called on page navigation)
    * FIXED: Prevents stale attribution data on SPA navigation
    */
@@ -320,6 +388,7 @@ export class AttributionManager {
     const params = this.queryParamsCache || getAllQueryParams();
     if (!this.queryParamsCache) {
       this.queryParamsCache = params;
+      if (!this.landingParams) this.landingParams = params;
       this.recoverReferrerTwclid(params);
     }
 
@@ -831,9 +900,11 @@ export class AttributionManager {
     // overwrite stored attribution with the 'direct'/'none' floor of an internal nav.
     if (!firstTouch && hasRealAttribution) {
       this.storeFirstTouch(this.touchForStorage(current));
+      if (this.queryParamsCache === this.landingParams) this.landingTouchStored.first = true;
     }
     if (hasRealAttribution) {
       this.storeLastTouch(this.touchForStorage(current));
+      if (this.queryParamsCache === this.landingParams) this.landingTouchStored.last = true;
     }
 
     const result: Record<string, any> = {
