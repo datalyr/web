@@ -129,6 +129,23 @@ describe('X Pixel: loading and gating', () => {
     expect(await manager.trackToPixels('signup_done', {}, 'e1')).toEqual(['x']);
   });
 
+  test('a config naming only keys registered ahead of their pixels: the module is not fetched, nothing loads or sends', async () => {
+    clearGlobal(PIXELS_GLOBAL);
+    const fetchMock = respond({
+      pinterest: { enabled: true, tag_id: '2612345678901' },
+      reddit: { enabled: true, pixel_id: 't2_abc' },
+      microsoft: { enabled: true, tag_id: '12345678' },
+      ga4: { enabled: true, measurement_id: 'G-ABC123' },
+      snapchat: { enabled: true, pixel_id: 'abc-123' },
+    });
+    manager = new ContainerManager({ workspaceId: 'ws', sdkVersion: '1.9.10' });
+    await manager.init();
+    expect(fetchMock.mock.calls.map((call) => String(call[0])).filter((url) => url.includes('dl.pixels'))).toEqual([]);
+    expect(document.querySelectorAll('script[src]')).toHaveLength(0);
+    expect((window as any)[PIXELS_GLOBAL]).toBeUndefined();
+    expect(await manager.trackToPixels('purchase', { order_id: 'o1' }, 'e1')).toEqual([]);
+  });
+
   test('no config, disabled, or a malformed pixel id: nothing loads', async () => {
     for (const pixels of [{}, { x: { enabled: false, pixel_id: PIXEL } }, { x: { enabled: true, pixel_id: 'a b' } }]) {
       respond(pixels);
