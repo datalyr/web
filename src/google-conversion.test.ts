@@ -13,7 +13,7 @@ import { googleConversionAccounts, googleConversionParams, googleTransactionId }
 
 const FIXTURE = join(__dirname, 'google-transaction-id-cases.json');
 // Pinned in the server test too (postback/tests/google-transaction-id.test.js).
-const FIXTURE_SHA256 = 'c3383c1f2cf59659944f169eb51a96fd45e39ed1caefc30e7421a37a99737dc9';
+const FIXTURE_SHA256 = '3c4f9a61ba8179e21514cc2968b1307dc91c2edf2b6cd20a75fe6ee92471316b';
 const { cases } = JSON.parse(readFileSync(FIXTURE, 'utf8')) as {
   cases: Array<{ name: string; data: Record<string, unknown>; order_paths: string[] | null; event_id: string; expected: string; browser: string | null }>;
 };
