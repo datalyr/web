@@ -162,11 +162,11 @@ describe('switch on: cookies', () => {
     expect(readSegmentAnonymousId(null)).toBeNull();
   });
 
-  test('absent cookies ship empty under the switch', () => {
+  test('absent cookies are left out, like the existing ones', () => {
     const a = manager(true).getAttributionData();
-    expect(a._gcl_au ?? null).toBeNull();
-    expect(a.ga_session_id).toBeNull();
-    expect(a.ajs_anonymous_id).toBeNull();
+    for (const key of ['_gcl_au', '_rdt_uuid', 'ga_session_id', 'ga_measurement_id', 'ajs_anonymous_id']) {
+      expect(a[key]).toBeUndefined();
+    }
   });
 });
 
