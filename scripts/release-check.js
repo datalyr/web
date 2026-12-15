@@ -5,7 +5,7 @@
  * why it refuses and exits 1; on success it exits 0.
  *
  *   node scripts/release-check.js version <expected>
- *       <expected> must be a plain version and equal package.json "version".
+ *       <expected> must be plain x.y.z (no pre-release) and equal package.json "version".
  *   node scripts/release-check.js changelog <version> [notes-out-file]
  *       CHANGELOG.md must have a non-empty "## <version>" section; the
  *       section body is written to notes-out-file for the GitHub release.
@@ -16,10 +16,11 @@
 const fs = require('fs');
 const path = require('path');
 
-const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+// Plain x.y.z only: pre-releases are refused.
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 function checkVersion(expected, pkgVersion) {
-  if (!VERSION_RE.test(expected || '')) return `"${expected}" is not a version like 1.2.3`;
+  if (!VERSION_RE.test(expected || '')) return `"${expected}" is not a plain version like 1.2.3 (pre-releases are refused)`;
   if (expected !== pkgVersion) return `package.json says ${pkgVersion}, but ${expected} was requested`;
   return null;
 }

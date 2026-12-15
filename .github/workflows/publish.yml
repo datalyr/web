@@ -26,6 +26,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # NPM_TOKEN lives in this environment, which only main may deploy to, so a
+    # branch with an edited copy of this workflow cannot reach the token.
+    environment: npm-publish
     env:
       VERSION: ${{ inputs.version }}
       SHA: ${{ github.sha }}
@@ -35,6 +38,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -94,15 +98,12 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
 
-      - name: Tag the commit
-        run: |
-          set -euo pipefail
-          git tag "v$VERSION" "$SHA"
-          git push origin "refs/tags/v$VERSION"
-
-      - name: Create the GitHub release
+      - name: Tag the commit and create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          git tag "v$VERSION" "$SHA"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$VERSION"
           gh release create "v$VERSION" --verify-tag --title "v$VERSION" \
             --notes-file "$RUNNER_TEMP/release-notes.md"

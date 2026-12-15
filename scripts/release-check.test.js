@@ -7,9 +7,10 @@ const { checkVersion, changelogSection, ciVerdict } = require('./release-check.j
 test('version must be plain and equal package.json', () => {
   assert.strictEqual(checkVersion('1.11.0', '1.11.0'), null);
   assert.match(checkVersion('1.11.1', '1.11.0'), /package.json says 1.11.0/);
-  assert.match(checkVersion('v1.11.0', '1.11.0'), /not a version/);
-  assert.match(checkVersion('1.11.0; rm -rf /', '1.11.0'), /not a version/);
-  assert.match(checkVersion(undefined, '1.11.0'), /not a version/);
+  assert.match(checkVersion('v1.11.0', '1.11.0'), /not a plain version/);
+  assert.match(checkVersion('1.11.0; rm -rf /', '1.11.0'), /not a plain version/);
+  assert.match(checkVersion(undefined, '1.11.0'), /not a plain version/);
+  assert.match(checkVersion('1.11.0-beta.1', '1.11.0-beta.1'), /pre-releases are refused/);
 });
 
 const CHANGELOG = [
