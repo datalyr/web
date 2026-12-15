@@ -109,7 +109,8 @@ describe('with the stub', () => {
     instance.init(CONFIG);
     await tick();
 
-    expect(order).toEqual([
+    // Leave out the SDK's own track() calls ($identify, pageview) made by identify()/page().
+    expect(order.filter((o) => o !== 'track:$identify' && o !== 'track:pageview')).toEqual([
       'setConsent:',
       'optIn:',
       'identify:user_1',
