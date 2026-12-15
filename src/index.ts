@@ -24,7 +24,7 @@ import {
   replayEarlyCall,
   type EarlyCall,
 } from './early-queue';
-import { fastFirstPageViewRemembered, rememberFastFirstPageView } from './fast-pageview';
+import { fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
@@ -2823,13 +2823,22 @@ class Datalyr {
    * dashboard config decides. Marks the page view sent, so the normal release
    * after the fetch does not send a second one. Pixels still get it once the
    * container is ready (trackToPixels waits for the container's init).
+   * A known user id is attached: the stored (encrypted) id is hydrated before this
+   * point. Auto-identify cannot run first: whether it runs is dashboard config
+   * that arrives with the fetch this skips, so an email it captures later rides on
+   * the following events, not on this page view.
    */
   private tryFastFirstPageView(): void {
     try {
       if (this.initialPageViewSent || !this.initialized || !this.config.trackPageViews) return;
       if (!fastFirstPageViewRemembered(this.config.workspaceId)) return;
       if (this.config.privacyMode === 'strict' || this.isShopifyStorefront()) return;
-      if (isDoNotTrackEnabled() && !this.explicitConfigKeys.has('respectDoNotTrack')) return;
+      // A DNT / GPC signal whose handling the dashboard decides: early only when the
+      // remembered dashboard policy says it is NOT honoured; GPC (honoured by
+      // default, so shouldTrack() below already holds it) keeps the old wait.
+      const policy = rememberedPrivacyPolicy(this.config.workspaceId);
+      if (isDoNotTrackEnabled() && !this.explicitConfigKeys.has('respectDoNotTrack')
+        && policy?.respectDoNotTrack !== false) return;
       if (isGlobalPrivacyControlEnabled() && !this.explicitConfigKeys.has('respectGlobalPrivacyControl')) return;
       if (!this.shouldTrack()) return;
       this.captureLandingAttribution();

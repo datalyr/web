@@ -163,6 +163,22 @@ describe('switch remembered on', () => {
     expect(pageviews(enqueue)).toBe(0);
   });
 
+  test('Do Not Track: early only when the remembered dashboard policy does not honour it', async () => {
+    Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: '1' });
+    rememberFastFirstPageView(WS, { fast_first_pageview: true, respectDoNotTrack: false });
+    mockNetwork({ fast_first_pageview: true, respectDoNotTrack: false });
+    let enqueue = boot();
+    await settle();
+    expect(pageviews(enqueue)).toBe(1);
+    instance.destroy();
+
+    rememberFastFirstPageView(WS, { fast_first_pageview: true, respectDoNotTrack: true });
+    mockNetwork({ fast_first_pageview: true, respectDoNotTrack: true });
+    enqueue = boot();
+    await settle();
+    expect(pageviews(enqueue)).toBe(0);
+  });
+
   test('privacy mode strict at init: no container to wait for, the page view goes as today', async () => {
     mockNetwork({ fast_first_pageview: true });
     const enqueue = boot({ ...baseConfig, privacyMode: 'strict' });
