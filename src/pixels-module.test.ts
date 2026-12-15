@@ -36,7 +36,7 @@ describe('createPixelsModule', () => {
 
   // Registered ahead of their modules (p18 W0); each W1–W5 adds its platform
   // object and removes it here.
-  const PENDING: readonly string[] = ['pinterest', 'reddit', 'microsoft', 'ga4', 'snapchat'];
+  const PENDING: readonly string[] = ['pinterest', 'microsoft', 'ga4', 'snapchat'];
 
   test('a registered platform without its module yet is blocked on load and not tracked', async () => {
     const mod = loadPixels().createPixelsModule();
