@@ -94,11 +94,22 @@ export function microsoftEventParameters(properties: unknown, { action, eventId,
 const FOREIGN_SCRIPT_SELECTOR = 'script[src*="bat.bing.com/bat.js"]:not([data-datalyr-pixel])';
 const SNIPPET_URL = /bat\.bing\.com\/bat\.js/;
 
+/**
+ * A window.uetq that a consent banner made and that holds only Microsoft
+ * consent-mode calls (flat: 'consent', mode, settings), as Microsoft tells
+ * sites to place before the tag. Not another install: the Container adopts it.
+ */
+export function microsoftConsentOnlyQueue(q: unknown): q is unknown[] {
+  if (!Array.isArray(q) || (q as any).__datalyr || q.length % 3 !== 0) return false;
+  for (let i = 0; i < q.length; i += 3) if (q[i] !== 'consent') return false;
+  return true;
+}
+
 /** Another UET install is on the page (checked before loading ours). */
 export function microsoftTagOnPage(tagId: string, shopifyPixels: unknown[] = [], doc?: Document): boolean {
   try {
     const host = typeof window !== 'undefined' ? (window as any) : undefined;
-    if (host && host.uetq && !host.uetq.__datalyr) return true;
+    if (host && host.uetq && !host.uetq.__datalyr && !microsoftConsentOnlyQueue(host.uetq)) return true;
     const root = doc || (typeof document !== 'undefined' ? document : undefined);
     if (root) {
       if (root.querySelector(FOREIGN_SCRIPT_SELECTOR)) return true;
@@ -143,10 +154,15 @@ export class MicrosoftUetTag {
     const host = window as any;
     // The queue bat.js will adopt. Every push not made by the Container (another
     // install's snippet reusing window.uetq) is flagged: we stand down.
-    const queue: any = [];
+    // A consent banner's consent-only queue is adopted: its calls go first, and
+    // its later consent calls are not another install.
+    // Otherwise the queue opens with consent granted: the Container loads only
+    // with marketing consent.
+    const queue: any = microsoftConsentOnlyQueue(host.uetq) ? (host.uetq as unknown[]).slice()
+      : ['consent', 'default', { ad_storage: 'granted' }];
     const push = Array.prototype.push;
     queue.push = (...args: unknown[]) => {
-      if (!this.sending) this.foreignCall = true;
+      if (!this.sending && args[0] !== 'consent') this.foreignCall = true;
       return push.apply(queue, args);
     };
     queue.__datalyr = true;
@@ -168,7 +184,7 @@ export class MicrosoftUetTag {
         const send = typeof uet.push === 'function' ? uet.push.bind(uet) : null;
         if (send) {
           uet.push = (...args: unknown[]) => {
-            if (!this.sending) this.foreignCall = true;
+            if (!this.sending && args[0] !== 'consent') this.foreignCall = true;
             return send(...args);
           };
         }
@@ -187,16 +203,14 @@ export class MicrosoftUetTag {
 
   /**
    * Before every send. 'ours': window.uetq is still what the Container put
-   * there. 'replaced': bat.js replaced our queue outside our onload with a UET
-   * object built for OUR tag: adopt it. 'foreign': anything else.
+   * there (our onload does bat.js's swap itself). Anything else is 'foreign',
+   * even a UET object for our own tag id: that is another install of the same
+   * tag, whose own sends we would double.
    */
-  private state(): 'ours' | 'replaced' | 'foreign' {
+  private state(): 'ours' | 'foreign' {
     try {
       if (this.foreignCall || document.querySelector(FOREIGN_SCRIPT_SELECTOR)) return 'foreign';
-      const live = (window as any).uetq;
-      if (live === this.current) return 'ours';
-      const ti = live && typeof live === 'object' ? String(live.ti ?? live.beaconParams?.ti ?? live.uetConfig?.ti ?? '') : '';
-      return typeof live?.push === 'function' && ti === this.tagId ? 'replaced' : 'foreign';
+      return (window as any).uetq === this.current ? 'ours' : 'foreign';
     } catch {
       return 'foreign';
     }
@@ -211,10 +225,6 @@ export class MicrosoftUetTag {
       this.companion = true;
       ctx.log?.('UET tag: another install used window.uetq or added bat.js; the Container stops sending');
       return false;
-    }
-    if (state === 'replaced') {
-      ctx.log?.('UET tag: window.uetq was replaced by Microsoft\'s own code; sending through it');
-      this.current = (window as any).uetq;
     }
     const action = microsoftActionFor(event.name, config);
     if (!action) return false;

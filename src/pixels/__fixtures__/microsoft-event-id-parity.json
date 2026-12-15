@@ -27,7 +27,7 @@
       "expect": { "eventId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "eventName": "purchase", "eventType": "custom" }
     },
     {
-      "name": "page views are the tag's own page load: no custom browser event",
+      "name": "page views are the tag's own page load: no custom browser event; and while a server page-view rule exists for this tag, ingest withholds the browser tag (one pageLoad sender)",
       "rule": { "trigger_event_name": "page_view", "platform_event_name": "page_view" },
       "event": { "id": "row-5", "event_id": "c0ffee00-1111-4222-8333-444455556666", "event_name": "page_view" },
       "expect": { "eventId": "c0ffee00-1111-4222-8333-444455556666", "eventName": "page_view", "eventType": "pageLoad" }

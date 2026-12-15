@@ -16,7 +16,7 @@ import { MICROSOFT_UET_SCRIPT, microsoftEventParameters, microsoftTagOnPage } fr
 const PARITY_BYTES = readFileSync(`${__dirname}/pixels/__fixtures__/microsoft-event-id-parity.json`);
 const PARITY = JSON.parse(PARITY_BYTES.toString('utf8'));
 /** The same constant sits in datalyr/datalyr infra/cloudflare/postback/tests/microsoft.test.js. */
-const PARITY_SHA256 = '9ae7bfccfef566c47f02d7e9b8c5fbffeeb0b6bc073f678a594d56f5dcab6d67';
+const PARITY_SHA256 = 'a8720b3ae29e7fcc71016c4bb14463ef357475316c414aae1e254fac4e85dd5e';
 const TAG: string = PARITY.tag_id;
 
 /** Every call the UET object received (bat.js replays the queue into it). */
@@ -28,7 +28,7 @@ class FakeUET {
     // The UET queue is flat, as on Microsoft's own snippet: push('event', action, params) adds three items.
     const q = Array.from(options.q || []);
     for (let i = 0; i < q.length; i++) {
-      if (q[i] === 'event') { uetCalls.push(q.slice(i, i + 3)); i += 2; } else uetCalls.push([q[i]]);
+      if (q[i] === 'event' || q[i] === 'consent') { uetCalls.push(q.slice(i, i + 3)); i += 2; } else uetCalls.push([q[i]]);
     }
   }
   push(...args: unknown[]): void { uetCalls.push(args); }
@@ -98,7 +98,19 @@ describe('Microsoft UET tag', () => {
     expect(uetScripts()).toHaveLength(1);
     expect((window as any).uetq).toBeInstanceOf(FakeUET);
     expect((window as any).uetq.ti).toBe(TAG);
-    expect(uetCalls).toEqual([['pageLoad']]);
+    expect(uetCalls).toEqual([['consent', 'default', { ad_storage: 'granted' }], ['pageLoad']]);
+  });
+
+  test('a consent banner\'s consent-only window.uetq is adopted, not read as another install; its later consent calls do not stop us', async () => {
+    (window as any).uetq = ['consent', 'default', { ad_storage: 'denied' }];
+    respond(microsoft());
+    manager = await started();
+    expect(await manager.destinationPixelStatus('microsoft')).toBe('loaded');
+    expect(uetCalls).toEqual([['consent', 'default', { ad_storage: 'denied' }], ['pageLoad']]);
+    (window as any).uetq.push('consent', 'update', { ad_storage: 'granted' });
+    uetCalls = [];
+    expect(await manager.trackToPixels('lead', {}, 'e1')).toEqual(['microsoft']);
+    expect(events()).toHaveLength(1);
   });
 
   test('parity: each custom case pushes the server\'s eventName with event_id = the server\'s eventId', async () => {
@@ -173,10 +185,23 @@ describe('Microsoft UET tag', () => {
     expect(microsoftTagOnPage(TAG)).toBe(true);
   });
 
+  test('a customer install of the SAME tag building a UET object on window.uetq: we stand down, nothing sent through it', async () => {
+    respond(microsoft());
+    manager = await started();
+    (window as any).uetq = new FakeUET({ ti: TAG, q: (window as any).uetq });
+    uetCalls = [];
+    expect(await manager.trackToPixels('lead', {}, 'e1')).toEqual([]);
+    expect(events()).toEqual([]);
+    // Stays stood down.
+    expect(await manager.trackToPixels('lead', {}, 'e2')).toEqual([]);
+    expect(events()).toEqual([]);
+  });
+
   test.each([
     ['no marketing consent', { canForward: () => false }, () => {}],
     ['DNT', {}, () => Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: '1' })],
     ['GPC', {}, () => { (window as any).globalPrivacyControl = true; }],
+    ['US opt-out (usprivacy=1YY)', {}, () => { document.cookie = 'usprivacy=1YY; path=/'; }],
   ])('%s: the UET tag never loads', async (_name, options, setSignal) => {
     setSignal();
     respond(microsoft());
