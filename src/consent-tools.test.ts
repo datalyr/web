@@ -342,3 +342,14 @@ describe('watchConsentTools', () => {
     watch.stop();
   });
 });
+
+describe('waitingBanners', () => {
+  test('names only the banners that are on the page without an answer', () => {
+    const { waitingBanners } = require('./consent-tools');
+    const a = { name: 'a', read: () => null, waiting: () => true };
+    const b = { name: 'b', read: () => ({ analytics: true }), waiting: () => false };
+    const c = { name: 'c', read: () => null, waiting: () => { throw new Error('x'); } };
+    expect(waitingBanners([a, b, c])).toEqual(['a']);
+    expect(waitingBanners([b])).toEqual([]);
+  });
+});

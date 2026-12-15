@@ -298,7 +298,12 @@ export function detectConsent(
 
 /** A supported banner is on the page but has not answered yet. */
 export function bannerWaiting(banners: ConsentDetector[] = CONSENT_BANNERS): boolean {
-  return banners.some((d) => { try { return d.waiting?.() === true; } catch { return false; } });
+  return waitingBanners(banners).length > 0;
+}
+
+/** Names of the supported banners on the page that have not answered yet (list order). */
+export function waitingBanners(banners: ConsentDetector[] = CONSENT_BANNERS): string[] {
+  return banners.filter((d) => { try { return d.waiting?.() === true; } catch { return false; } }).map((d) => d.name);
 }
 
 /** Poll timing: fast while tools load, then slow; stops after the cap. */
@@ -320,7 +325,7 @@ export function watchConsentTools(
     /** The poll cap passed while a banner was still on the page without an answer. */
     onCapWhileWaiting?: () => void;
   } = {},
-): { current: () => DetectedConsent; waiting: () => boolean; stop: () => void } {
+): { current: () => DetectedConsent; waiting: () => boolean; waitingSources: () => string[]; stop: () => void } {
   const banners = options.banners ?? CONSENT_BANNERS;
   const google = options.google ?? googleConsentMode;
   const now = options.now ?? (() => Date.now());
@@ -374,6 +379,7 @@ export function watchConsentTools(
   return {
     current: () => current,
     waiting,
+    waitingSources: () => (stopped ? [] : waitingBanners(banners)),
     stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);

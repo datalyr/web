@@ -176,7 +176,7 @@ class Datalyr {
   private consentTools = false;
   private consentRules: Record<string, ConsentRule> = {};
   private detectedConsent: DetectedConsent = {};
-  private consentWatch: { stop: () => void; waiting: () => boolean } | null = null;
+  private consentWatch: { stop: () => void; waiting: () => boolean; waitingSources: () => string[] } | null = null;
   // browser_bot_drop (remote switch): events from an automated browser are not sent.
   private botDrop = false;
   // meta_pixel_watch (remote switch): counts other tools' Meta pixel calls (detect only).
@@ -2421,6 +2421,11 @@ class Datalyr {
       if (Object.keys(detected).length > 0) {
         if (this.detectedConsent.source) detected.source = this.detectedConsent.source;
         eventData.consent_detected = detected;
+      } else {
+        // A supported banner is on the page but has not answered: mark the event
+        // pending (no purpose keys) so server senders can skip it.
+        const waiting = this.consentWatch?.waitingSources() ?? [];
+        if (waiting.length > 0) eventData.consent_detected = { pending: true, source: waiting.join(',') };
       }
     }
 
