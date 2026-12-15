@@ -1,7 +1,8 @@
 /**
  * extra_link_signals (remote switch, off unless exactly true):
  * - click ids tblcid (Taboola), mgidcid (MGID), awc (Awin); Outbrain aliases
- *   ob_click_id / dicbo → obclid; non-evidence ids gclsrc, igshid, mc_cid, _kx.
+ *   ob_click_id / dicbo → obclid; non-evidence ids gclsrc, igshid, mc_cid
+ *   (Klaviyo's _kx is not captured: a profile id never enters touch storage).
  * - cookies _gcl_au, _rdt_uuid (marketing), GA4 session from _ga_<id> and
  *   Segment's ajs_anonymous_id (analytics).
  * Off = the payload is exactly what it was before.
@@ -29,8 +30,8 @@ function setRawCookie(name: string, rawValue: string): void {
   document.cookie = `${name}=${rawValue}; path=/`;
 }
 
-const ALL_PARAMS = '?tblcid=tb1&mgidcid=mg1&awc=aw1&ob_click_id=ob1&dicbo=ob2&gclsrc=aw.ds&igshid=ig1&mc_cid=mc1&_kx=kx1';
-const NEW_KEYS = ['tblcid', 'mgidcid', 'awc', 'gclsrc', 'igshid', 'mc_cid', '_kx', '_gcl_au', '_rdt_uuid',
+const ALL_PARAMS = '?tblcid=tb1&mgidcid=mg1&awc=aw1&ob_click_id=ob1&dicbo=ob2&gclsrc=aw.ds&igshid=ig1&mc_cid=mc1';
+const NEW_KEYS = ['tblcid', 'mgidcid', 'awc', 'gclsrc', 'igshid', 'mc_cid', '_gcl_au', '_rdt_uuid',
   'ga_session_id', 'ga_measurement_id', 'ajs_anonymous_id'];
 
 function setAllCookies(): void {
@@ -99,6 +100,15 @@ describe('switch on: click ids', () => {
     expect(a.tblcid).toBe('tb1');
   });
 
+  test('never outranks a twclid recovered from the referrer', () => {
+    setPage('?tblcid=tb1&awc=aw1', 'https://t.co/x?twclid=tw1');
+    const a = manager(true).captureAttribution();
+    expect(a.clickIdType).toBe('twclid');
+    expect(a.clickId).toBe('tw1');
+    expect(a.tblcid).toBe('tb1');
+    expect(a.awc).toBe('aw1');
+  });
+
   test.each(['ob_click_id', 'dicbo'])('Outbrain alias %s is stored as obclid', (param) => {
     setPage(`?${param}=ob1`);
     const a = manager(true).captureAttribution();
@@ -112,10 +122,11 @@ describe('switch on: click ids', () => {
     expect(manager(true).captureAttribution().obclid).toBe('ob1');
   });
 
-  test('gclsrc, igshid, mc_cid and _kx are kept but are not click evidence', () => {
+  test('gclsrc, igshid and mc_cid are kept but are not click evidence; _kx is not captured', () => {
     setPage('?gclsrc=aw.ds&igshid=ig1&mc_cid=mc1&_kx=kx1');
     const a = manager(true).captureAttribution();
-    expect(a).toMatchObject({ gclsrc: 'aw.ds', igshid: 'ig1', mc_cid: 'mc1', _kx: 'kx1' });
+    expect(a).toMatchObject({ gclsrc: 'aw.ds', igshid: 'ig1', mc_cid: 'mc1' });
+    expect(a._kx).toBeUndefined();
     expect(a.clickId).toBeUndefined();
     expect(a.source).toBe('direct');
   });
@@ -176,7 +187,7 @@ describe('switch on: marketing declined', () => {
     setPage(ALL_PARAMS);
     setAllCookies();
     const a = manager(true, false).getAttributionData();
-    for (const key of ['tblcid', 'mgidcid', 'awc', 'obclid', 'gclsrc', 'igshid', 'mc_cid', '_kx', '_gcl_au', '_rdt_uuid', 'clickId']) {
+    for (const key of ['tblcid', 'mgidcid', 'awc', 'obclid', 'gclsrc', 'igshid', 'mc_cid', '_gcl_au', '_rdt_uuid', 'clickId']) {
       expect(a).not.toHaveProperty(key);
     }
     expect(a.ga_session_id).toBe('1700000123');
@@ -184,13 +195,12 @@ describe('switch on: marketing declined', () => {
   });
 
   test('none of the new ids is kept in the stored touches', () => {
-    setPage('?tblcid=tb1&_kx=kx1&igshid=ig1');
+    setPage('?tblcid=tb1&igshid=ig1');
     manager(true, false).getAttributionData();
     // (The landing page URL is stored as before; only the id fields are left out.)
     for (const key of ['dl_dl_first_touch', 'dl_dl_last_touch']) {
       const touch = JSON.parse(localStorage.getItem(key) || '{}');
       expect(touch).not.toHaveProperty('tblcid');
-      expect(touch).not.toHaveProperty('_kx');
       expect(touch).not.toHaveProperty('igshid');
       expect(touch.clickId).toBeUndefined();
     }
@@ -241,6 +251,26 @@ describe('switch arriving after the landing capture', () => {
     turnOn();
     m.applyLateExtraLinkSignals();
     expect(stored('last')).toMatchObject({ clickId: 'fb1', clickIdType: 'fbclid', source: 'facebook', tblcid: 'tb1' });
+  });
+
+  test('a newer touch stored by a later navigation wins: nothing is added', () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1797000000000);
+    setPage('?utm_source=news&tblcid=tb1');
+    const { m, turnOn } = lateManager();
+    m.getAttributionData(); // landing capture
+    now.mockReturnValue(1797000005000);
+    setPage('?utm_source=promo'); // SPA navigation with its own campaign, before the config
+    m.clearCache();
+    m.getAttributionData();
+    const lastBefore = localStorage.getItem('dl_dl_last_touch');
+    const firstBefore = localStorage.getItem('dl_dl_first_touch');
+    expect(stored('last').utm_source).toBe('promo');
+    now.mockReturnValue(1797000006000);
+    turnOn();
+    m.applyLateExtraLinkSignals();
+    expect(localStorage.getItem('dl_dl_last_touch')).toBe(lastBefore);
+    expect(localStorage.getItem('dl_dl_first_touch')).toBe(firstBefore);
+    now.mockRestore();
   });
 
   test('switch still off, or marketing declined: stored touches unchanged', () => {

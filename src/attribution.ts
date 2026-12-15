@@ -129,13 +129,12 @@ export class AttributionManager {
     dicbo: 'obclid',
   };
   // Kept with the visit, but not click evidence (never the primary clickId, never a
-  // real signal alone): a Google source marker, a share id, an email campaign id and
-  // Klaviyo's profile link token.
+  // real signal alone): a Google source marker, a share id and an email campaign id.
+  // (Klaviyo's _kx is left out: a Klaviyo profile id never enters touch storage.)
   private EXTRA_NON_EVIDENCE_IDS = [
     'gclsrc',   // Google (source of a gclid: aw.ds, ds, ...)
     'igshid',   // Instagram share
     'mc_cid',   // Mailchimp campaign
-    '_kx',      // Klaviyo
   ];
   private extraLinkSignalsFn?: () => boolean;
   // The landing URL's params, kept in memory for the page (queryParamsCache is cleared
@@ -143,6 +142,10 @@ export class AttributionManager {
   // URL when the switch only becomes known after the landing capture.
   private landingParams: Record<string, string> | null = null;
   private landingTouchStored = { first: false, last: false };
+  // When the landing capture ran, and the timestamp of the last touch stored from the
+  // landing URL: a stored last touch newer than both came from a later navigation.
+  private landingCapturedAt: number | null = null;
+  private landingLastTouchAt: number | null = null;
   private lateExtrasApplied = false;
   // live marketing-consent predicate. Absent = allowed (preserves today's behavior);
   // returns false ONLY on an explicit decline (Shopify marketing:false / setConsent
@@ -248,6 +251,11 @@ export class AttributionManager {
     if (this.lateExtrasApplied || !this.landingParams || !this.extraLinkSignalsOn()) return;
     // Under a marketing decline none of these ids is kept at rest (touchForStorage).
     if (!this.isMarketingAllowed()) return;
+    // A later navigation (SPA) already stored a newer last touch before the switch
+    // arrived: that touch wins, and the landing's ids are not added anywhere.
+    const stored = this.getLastTouch();
+    const landingAt = this.landingLastTouchAt ?? this.landingCapturedAt;
+    if (stored && typeof stored.timestamp === 'number' && landingAt !== null && stored.timestamp > landingAt) return;
     this.lateExtrasApplied = true;
     try {
       const saved = this.queryParamsCache;
@@ -388,7 +396,10 @@ export class AttributionManager {
     const params = this.queryParamsCache || getAllQueryParams();
     if (!this.queryParamsCache) {
       this.queryParamsCache = params;
-      if (!this.landingParams) this.landingParams = params;
+      if (!this.landingParams) {
+        this.landingParams = params;
+        this.landingCapturedAt = Date.now();
+      }
       this.recoverReferrerTwclid(params);
     }
 
@@ -448,7 +459,19 @@ export class AttributionManager {
       }
     }
 
-    // extra_link_signals: more click ids, after every existing one (never outranking it).
+    // twclid recovered from the referrer (see recoverReferrerTwclid): like a URL twclid,
+    // after every URL click id, and only while marketing is allowed.
+    if (!attribution.twclid && this.referrerTwclid && this.isMarketingAllowed()) {
+      if (!attribution.clickId) {
+        attribution.clickId = this.referrerTwclid;
+        attribution.clickIdType = 'twclid';
+      }
+      attribution.twclid = this.referrerTwclid;
+      this.rememberTwclid(this.referrerTwclid);
+    }
+
+    // extra_link_signals: more click ids, after every existing one, the
+    // referrer-recovered twclid included (never outranking any of them).
     if (this.extraLinkSignalsOn()) {
       for (const clickId of this.EXTRA_CLICK_IDS) {
         const value = params[clickId];
@@ -474,17 +497,6 @@ export class AttributionManager {
         const value = params[id];
         if (value) attribution[id] = value;
       }
-    }
-
-    // twclid recovered from the referrer (see recoverReferrerTwclid): like a URL twclid,
-    // after every URL click id, and only while marketing is allowed.
-    if (!attribution.twclid && this.referrerTwclid && this.isMarketingAllowed()) {
-      if (!attribution.clickId) {
-        attribution.clickId = this.referrerTwclid;
-        attribution.clickIdType = 'twclid';
-      }
-      attribution.twclid = this.referrerTwclid;
-      this.rememberTwclid(this.referrerTwclid);
     }
 
     // Capture custom tracked parameters
@@ -796,7 +808,7 @@ export class AttributionManager {
   private touchForStorage(a: Attribution): Attribution {
     if (this.isMarketingAllowed()) return a;
     // extra_link_signals ids are newer than that rule: none of them is kept at rest
-    // under a decline (Klaviyo's _kx and Instagram's igshid point at a person).
+    // under a decline (Instagram's igshid points at a person).
     const notKept = ['alart', ...this.EXTRA_CLICK_IDS, ...this.EXTRA_NON_EVIDENCE_IDS];
     if (!notKept.some((k) => k in a)) return a;
     const rest: Attribution = { ...a };
@@ -904,7 +916,10 @@ export class AttributionManager {
     }
     if (hasRealAttribution) {
       this.storeLastTouch(this.touchForStorage(current));
-      if (this.queryParamsCache === this.landingParams) this.landingTouchStored.last = true;
+      if (this.queryParamsCache === this.landingParams) {
+        this.landingTouchStored.last = true;
+        if (typeof current.timestamp === 'number') this.landingLastTouchAt = current.timestamp;
+      }
     }
 
     const result: Record<string, any> = {
