@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Early-call queue: a page can paste a small inline stub (README, "Calls before the script loads") so calls made before the script has loaded are kept. The SDK replays them after `init()`: consent calls first, then every other call in the order it was made; at most 100; unknown methods are dropped. Without the stub nothing changes.
+- Fast first page view (remote config key `fast_first_pageview`, off unless exactly `true`): when a recent config for this workspace had it on, the first page view is sent at once instead of after the `/container-scripts` fetch (up to 3 s). The answer is kept in `localStorage` (`dl_dl_fast_pageview`: switch, workspace, time; trusted for 12 hours). Opt-out, consent, Do Not Track, Global Privacy Control and strict mode still apply; Shopify storefronts, and visitors with a DNT or GPC signal the dashboard decides on, keep the old wait. Off = no change.
 
 ## 1.10.0
 

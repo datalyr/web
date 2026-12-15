@@ -24,6 +24,7 @@ import {
   replayEarlyCall,
   type EarlyCall,
 } from './early-queue';
+import { fastFirstPageViewRemembered, rememberFastFirstPageView } from './fast-pageview';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
@@ -492,6 +493,9 @@ class Datalyr {
         const containerReady = this.startContainer();
         this.containerGateReached = true;
         if (containerReady) {
+          // fast_first_pageview (remembered from an earlier load): the page view
+          // goes now instead of after the config fetch. Off = no change.
+          this.tryFastFirstPageView();
           await containerReady;
 
           // Checkout Champ thank-you/upsell page: co-fire the browser Meta Pixel
@@ -740,6 +744,7 @@ class Datalyr {
       // consent resolved) gets: initializeAsync's applyRemoteConfig has run by then.
       onRemoteConfig: (remote) => {
         applyRemoteConfig(this.config, remote, this.explicitConfigKeys);
+        rememberFastFirstPageView(this.config.workspaceId, remote);
         if (this.config.privacyMode === 'strict') this.config.autoIdentify = false;
         // A container started late (Shopify consent) delivers replay only here.
         if (this.initialized) this.syncReplay(remote ?? undefined);
@@ -2805,6 +2810,34 @@ class Datalyr {
       return (window as any).Shopify?.designMode === true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * fast_first_pageview: send the landing page view before the /container-scripts
+   * fetch answers, only when the switch was on in a recent config for this
+   * workspace (fast-pageview.ts) and the answer cannot change any gate:
+   * tracking allowed now (opt-out, consent, DNT/GPC as configured), not a
+   * Shopify storefront (its consent wait and product view keep the old path),
+   * privacy mode not strict, and no DNT/GPC signal whose handling only the
+   * dashboard config decides. Marks the page view sent, so the normal release
+   * after the fetch does not send a second one. Pixels still get it once the
+   * container is ready (trackToPixels waits for the container's init).
+   */
+  private tryFastFirstPageView(): void {
+    try {
+      if (this.initialPageViewSent || !this.initialized || !this.config.trackPageViews) return;
+      if (!fastFirstPageViewRemembered(this.config.workspaceId)) return;
+      if (this.config.privacyMode === 'strict' || this.isShopifyStorefront()) return;
+      if (isDoNotTrackEnabled() && !this.explicitConfigKeys.has('respectDoNotTrack')) return;
+      if (isGlobalPrivacyControlEnabled() && !this.explicitConfigKeys.has('respectGlobalPrivacyControl')) return;
+      if (!this.shouldTrack()) return;
+      this.captureLandingAttribution();
+      this.initialPageViewSent = true;
+      this.page();
+      this.log('First page view sent before the config fetch (fast_first_pageview)');
+    } catch (error) {
+      this.log('Fast first page view skipped:', error);
     }
   }
 
