@@ -82,6 +82,10 @@ const SHOPIFY_CART_EVENTS = new Set(['add_to_cart', 'product_added', 'cart_updat
 // Replaced from package.json at build time (rollup.config.js injectSdkVersion).
 const SDK_VERSION = '__SDK_VERSION__';
 
+// Early-call queue: calls of a destroyed, never-initialised instance, waiting for
+// the next createDatalyrInstance() (see destroy()).
+let orphanedEarlyCalls: EarlyCall[] | null = null;
+
 class Datalyr {
   private config!: DatalyrConfig;
   private identity!: IdentityManager;
@@ -356,8 +360,18 @@ class Datalyr {
   private replayEarlyConsent(): void {
     if (!this.earlyCalls) return;
     try {
+      // The last queued optOut / optIn decides, applied here (flag + cookie) BEFORE
+      // initializeAsync() runs, so an opted-out visitor's landing capture never writes
+      // _fbp / _fbc or first/last touch. optOut() itself still runs after init (purge).
+      let optedOut: boolean | null = null;
       for (const call of this.earlyCalls) {
         if (call.method === 'setConsent') replayEarlyCall(this, call);
+        else if (call.method === 'optOut') optedOut = true;
+        else if (call.method === 'optIn') optedOut = false;
+      }
+      if (optedOut !== null) {
+        this.optedOut = optedOut;
+        this.cookies.set('__dl_opt_out', optedOut ? 'true' : 'false', this.config.cookieExpires);
       }
     } catch {
       // never blocks init
@@ -3067,6 +3081,12 @@ class Datalyr {
    * Destroy the SDK instance and cleanup resources
    */
   destroy(): void {
+    // Early-call queue: the script-tag bootstrap destroys an instance whose init()
+    // failed and creates a fresh one; calls not yet replayed move to that instance.
+    if (!this.initialized && this.earlyCalls && this.earlyCalls.length > 0) {
+      orphanedEarlyCalls = this.earlyCalls;
+      this.earlyCalls = null;
+    }
     if (this.shopifyCartWatchTimer) {
       clearInterval(this.shopifyCartWatchTimer);
       this.shopifyCartWatchTimer = null;
@@ -3200,7 +3220,12 @@ class Datalyr {
  * instances without changing the default singleton contract below.
  */
 export function createDatalyrInstance(): Datalyr {
-  return new Datalyr();
+  const instance = new Datalyr();
+  if (orphanedEarlyCalls) {
+    (instance as any).earlyCalls = orphanedEarlyCalls;
+    orphanedEarlyCalls = null;
+  }
+  return instance;
 }
 
 // Create the default singleton. reuse an existing window.datalyr (a
@@ -3223,7 +3248,12 @@ function adoptEarlyCallStub(stub: any): Datalyr {
   try {
     const calls = readEarlyCalls(stub);
     (instance as any).earlyCalls = calls;
-    forwardStubQueue(stub, (call) => (instance as any).receiveEarlyCall(call));
+    // Forward to whatever window.datalyr is now (the bootstrap may have replaced it).
+    forwardStubQueue(stub, (call) => {
+      const current: any = typeof window !== 'undefined' ? (window as any).datalyr : undefined;
+      const target: any = current && typeof current.receiveEarlyCall === 'function' ? current : instance;
+      target.receiveEarlyCall(call);
+    });
     setTimeout(() => {
       try {
         if ((instance as any).initialized) return;

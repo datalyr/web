@@ -10,7 +10,7 @@
  * When the SDK starts and finds that stub, it creates the real instance in its
  * place, takes the queued calls (at most MAX_EARLY_CALLS) and replays them once
  * init() has run: consent calls first, then identify, then everything else in
- * the order they were made. Unknown methods are dropped. Nothing here throws.
+ * the order they were made (reset stays in order with identify). Unknown methods are dropped. Nothing here throws.
  *
  * No stub on the page = nothing in this file runs (the SDK behaves exactly as
  * before).
@@ -95,7 +95,8 @@ export function orderEarlyCalls(calls: EarlyCall[]): EarlyCall[] {
   for (const call of calls) {
     if (call.method === 'init' || !REPLAYABLE_METHODS.has(call.method)) continue;
     if (CONSENT_METHODS.has(call.method)) consent.push(call);
-    else if (call.method === 'identify') identify.push(call);
+    // reset sits with identify so a logout/login pair keeps its order.
+    else if (call.method === 'identify' || call.method === 'reset') identify.push(call);
     else rest.push(call);
   }
   return [...consent, ...identify, ...rest];

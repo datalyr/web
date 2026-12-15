@@ -134,6 +134,57 @@ describe('with the stub', () => {
     expect(instance.getQueueStats()?.queued ?? 0).toBe(0);
   });
 
+  it('a queued optOut is in force before the landing capture: no touch, no _fbp/_fbc written', async () => {
+    window.history.replaceState({}, '', '/?fbclid=fb1&utm_source=news');
+    const stub = installStub();
+    stub.optOut();
+    const sdk = loadSdk();
+    const instance = sdk.datalyr as any;
+    instance.init(CONFIG);
+    await instance.ready();
+    expect(localStorage.getItem('dl_dl_first_touch')).toBeNull();
+    expect(localStorage.getItem('dl_dl_last_touch')).toBeNull();
+    expect(document.cookie).not.toMatch(/(^|; )_fb[pc]=/);
+    expect(document.cookie).toMatch(/__dl_opt_out=true/);
+    for (const k of ['__dl_opt_out', '_fbp', '_fbc', '_dl_fbclid_at']) {
+      document.cookie = `${k}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+    }
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('reset keeps its order with identify (logout then login)', () => {
+    const stub = installStub();
+    stub.identify('user_a');
+    stub.track('between');
+    stub.reset();
+    stub.identify('user_b');
+    const sdk = loadSdk();
+    const instance = sdk.datalyr as any;
+    const order: string[] = [];
+    for (const m of ['identify', 'reset', 'track']) {
+      jest.spyOn(instance, m).mockImplementation((...args: unknown[]) => {
+        order.push(`${m}:${typeof args[0] === 'string' ? args[0] : ''}`);
+      });
+    }
+    instance.init(CONFIG);
+    expect(order).toEqual(['identify:user_a', 'reset:', 'identify:user_b', 'track:between']);
+  });
+
+  it('calls not yet replayed move to the fresh instance when the bootstrap replaces a failed one', () => {
+    const stub = installStub();
+    stub.track('kept');
+    const sdk = loadSdk();
+    const first = sdk.datalyr as any;
+    first.destroy(); // what the bootstrap does after a failed init()
+    const fresh = sdk.createDatalyrInstance() as any;
+    (window as any).datalyr = fresh;
+    const trackSpy = jest.spyOn(fresh, 'track');
+    fresh.init(CONFIG);
+    expect(trackSpy).toHaveBeenCalledWith('kept');
+    stub.track('later'); // a kept stub reference reaches the new global
+    expect(trackSpy).toHaveBeenCalledWith('later');
+  });
+
   it('drops unknown methods and malformed entries, keeps at most 100 calls, never throws', () => {
     const stub = installStub();
     stub.q.push(['eval', 'alert(1)'], ['getVisitorId'], 'junk', [42], null);
