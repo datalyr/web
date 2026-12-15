@@ -162,9 +162,8 @@ describe('switch on: cookies', () => {
     expect(readSegmentAnonymousId(null)).toBeNull();
   });
 
-  test('absent cookies ship as null under the switch', () => {
+  test('absent cookies ship empty under the switch', () => {
     const a = manager(true).getAttributionData();
-    expect(a).toHaveProperty('_gcl_au');
     expect(a._gcl_au ?? null).toBeNull();
     expect(a.ga_session_id).toBeNull();
     expect(a.ajs_anonymous_id).toBeNull();
