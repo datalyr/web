@@ -33,6 +33,18 @@
       "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_5", "transaction_id": null }
     },
     {
+      "name": "PURCHASE with orderId (camelCase)",
+      "event": { "event_id": "evt_snap_purchase_6", "event_name": "purchase", "event_data": { "value": 15, "currency": "USD", "orderId": "Ord-Camel-6" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "PURCHASE" },
+      "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_6", "transaction_id": "Ord-Camel-6" }
+    },
+    {
+      "name": "PURCHASE with properties.order_id",
+      "event": { "event_id": "evt_snap_purchase_7", "event_name": "purchase", "event_data": { "value": 22, "currency": "USD", "properties": { "order_id": "Ord-Nested-7" } } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "PURCHASE" },
+      "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_7", "transaction_id": "Ord-Nested-7" }
+    },
+    {
       "name": "SIGN_UP, uppercase UUID event id kept byte for byte",
       "event": { "event_id": "B6F1C2A0-7D1E-4C9B-9A51-0F7E1D2C3B4A", "event_name": "signup", "event_data": {} },
       "rule": { "trigger_event_name": "signup", "platform_event_name": "SIGN_UP" },

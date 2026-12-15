@@ -12,6 +12,12 @@ import { PIXELS_GLOBAL, pixelIdFields } from './destination-pixels';
 import { createPixelsModule } from './pixels';
 import { SNAP_PIXEL_SCRIPT, snapEventNameFor, snapPixelOnPage, snapTrackParameters } from './pixels/snapchat';
 import parity from './pixels/snapchat-parity.json';
+import { createHash } from 'crypto';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+/** sha256 of snapchat-parity.json; the worker's postback/tests/snapchat-pixel-parity.test.js pins the same value. */
+const PARITY_SHA256 = '39e5a00a124c8be346f9105ad7a237733c5c092874429bed70c74a165356ecfa';
 
 const PIXEL: string = parity.pixel_id;
 const EVENTS = { purchase: 'PURCHASE', signup: 'SIGN_UP', add_to_cart: 'ADD_CART', pageview: 'PAGE_VIEW', bad: 'not a name' };
@@ -167,6 +173,68 @@ describe('Snap Pixel: loading and gating', () => {
   });
 });
 
+describe('Snap Pixel: window.snaptr changes after load', () => {
+  const originalFetch = global.fetch;
+  let manager: ContainerManager | undefined;
+  beforeEach(() => {
+    document.head.appendChild(document.createElement('script'));
+    (window as any)[PIXELS_GLOBAL] = createPixelsModule();
+  });
+  afterEach(() => {
+    manager?.cleanupAllIframes();
+    manager = undefined;
+    global.fetch = originalFetch;
+    resetPage();
+  });
+
+  test("scevent.min.js replacing window.snaptr with Snap's own: adopted, sends keep going", async () => {
+    respond(snap());
+    manager = await started({ scevent: false });
+    const sent: unknown[][] = [];
+    const snaps: any = (...args: unknown[]) => { sent.push(args); };
+    snaps.handleRequest = () => undefined;
+    (window as any).snaptr = snaps;
+    expect(await manager.trackToPixels('signup', {}, 'e1')).toEqual(['snapchat']);
+    expect(await manager.trackToPixels('add_to_cart', { value: 20 }, 'e2')).toEqual(['snapchat']);
+    expect(sent).toEqual([
+      ['track', 'SIGN_UP', { client_dedup_id: 'e1' }],
+      ['track', 'ADD_CART', { client_dedup_id: 'e2', price: 20, currency: 'USD' }],
+    ]);
+    // Replaced again after the adoption (not by us): stand down.
+    (window as any).snaptr = Object.assign(() => undefined, { handleRequest: () => undefined });
+    expect(await manager.trackToPixels('signup', {}, 'e3')).toEqual([]);
+  });
+
+  test('replaced by something that is not Snap\'s own snaptr: stand down', async () => {
+    respond(snap());
+    manager = await started();
+    (window as any).snaptr = jest.fn();
+    expect(await manager.trackToPixels('signup', {}, 'e1')).toEqual([]);
+  });
+
+  test('another install reusing our stub (a late GTM Snap tag): the Container stands down', async () => {
+    respond(snap());
+    manager = await started();
+    expect(await manager.trackToPixels('signup', {}, 'e1')).toEqual(['snapchat']);
+    (window as any).snaptr('init', 'their-pixel');
+    (window as any).snaptr('track', 'PURCHASE');
+    expect(await manager.trackToPixels('signup', {}, 'e2')).toEqual([]);
+    expect(await manager.trackToPixels('purchase', { value: 5, order_id: 'o' }, 'e3')).toEqual([]);
+    expect(tracks().filter((call) => (call[2] as any)?.client_dedup_id)).toEqual([['track', 'SIGN_UP', { client_dedup_id: 'e1' }]]);
+  });
+});
+
+describe('Snap Pixel: currency', () => {
+  test('a junk currency drops the price (and a PURCHASE), never a no-value event', () => {
+    expect(snapTrackParameters({ eventId: 'e1', properties: {}, data: { currency: 'not money' } }, { purchase: false, sendValue: false }))
+      .toEqual({ client_dedup_id: 'e1' });
+    expect(snapTrackParameters({ eventId: 'e2', properties: {}, data: { value: 5, currency: 'not money' } }, { purchase: false, sendValue: true }))
+      .toEqual({ client_dedup_id: 'e2' });
+    expect(snapTrackParameters({ eventId: 'e3', properties: {}, data: { value: 5, currency: 'not money', order_id: 'o' } }, { purchase: true, sendValue: true }))
+      .toBeNull();
+  });
+});
+
 describe('Snap Pixel: other installs', () => {
   afterEach(resetPage);
   test('inline base code, a Shopify app pixel config naming the pixel id', () => {
@@ -183,6 +251,11 @@ describe('Snap Pixel: other installs', () => {
 });
 
 describe('Snap dedup parity (snapchat-parity.json, verbatim from the worker)', () => {
+  test('the fixture is byte-identical to the worker copy (sha256 pinned on both sides)', () => {
+    const bytes = readFileSync(join(__dirname, 'pixels', 'snapchat-parity.json'));
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(PARITY_SHA256);
+  });
+
   const cases: Array<[string, any]> = parity.cases.map((c: any) => [c.name, c]);
   test.each(cases)('%s', (_name, c) => {
     const trigger = c.rule.trigger_event_name;

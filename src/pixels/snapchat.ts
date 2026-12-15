@@ -89,8 +89,8 @@ export function snapTransactionId(data: unknown): string | undefined {
 
 /**
  * The parameters of one snaptr('track') call, or null when the event must not
- * be sent: no shared id, a currency the server would reject, or a PURCHASE that
- * would be weaker than the server copy. Never personal data.
+ * be sent: no shared id, or a PURCHASE that would be weaker than the server
+ * copy (no value above 0 with a currency the server accepts). Never personal data.
  */
 export function snapTrackParameters(event: Pick<PixelEvent, 'eventId' | 'properties' | 'data' | 'ids'>,
   { purchase, sendValue, ruleCurrency }: { purchase: boolean; sendValue: boolean; ruleCurrency?: unknown }): Record<string, unknown> | null {
@@ -99,10 +99,12 @@ export function snapTrackParameters(event: Pick<PixelEvent, 'eventId' | 'propert
   // The server copy's event_data (raw, merged) when given; else the raw id fields / properties.
   const source = event.data && typeof event.data === 'object' ? event.data
     : { ...(event.properties && typeof event.properties === 'object' ? event.properties : {}), ...(event.ids || {}) };
-  const currency = serverCurrency(source, ruleCurrency);
-  if (!currency) return null;
   const raw = sendValue ? serverEventValue(source) : undefined;
-  const value = raw !== undefined && raw >= 0 ? round2(raw) : undefined;
+  let value = raw !== undefined && raw >= 0 ? round2(raw) : undefined;
+  // The currency matters only next to a price: one the server would reject
+  // drops the price (and so a PURCHASE), never a no-value event.
+  const currency = value !== undefined ? serverCurrency(source, ruleCurrency) : undefined;
+  if (value !== undefined && !currency) value = undefined;
   if (purchase && !(value !== undefined && value > 0)) return null;
   const out: Record<string, unknown> = { client_dedup_id: clientDedupId };
   if (purchase) {
@@ -148,20 +150,47 @@ export function snapPixelOnPage(pixelId: string, shopifyPixels: unknown[] = [], 
   return false;
 }
 
-/** Before every send: window.snaptr is still ours and no other install added scevent.js. */
-export function snapTrState(ours: unknown): 'ours' | 'foreign' {
+/** Snap's own snaptr once scevent.min.js has run: a function carrying handleRequest. */
+function isSnapTr(value: any): boolean {
+  return typeof value === 'function' && typeof value.handleRequest === 'function';
+}
+
+/**
+ * Before every send. 'ours': window.snaptr is still the one we hold and nobody
+ * else called it. 'replaced': scevent.min.js (loaded by us) put Snap's own
+ * snaptr in place of our stub: adopt it and keep sending through it.
+ * 'foreign': another install added scevent.js, someone else's code called our
+ * stub (a later Snap base code reuses an existing snaptr: `if (e.snaptr)
+ * return;`, so its init / track calls land on ours), or something other than
+ * Snap's own code replaced it (any change after an adoption counts).
+ */
+export function snapTrState(ours: unknown, adopted = false): 'ours' | 'replaced' | 'foreign' {
   try {
     if (document.querySelector(FOREIGN_SCRIPT_SELECTOR)) return 'foreign';
-    return (window as any).snaptr === ours ? 'ours' : 'foreign';
+    if ((ours as any)?.__datalyrForeign === true) return 'foreign';
+    const current = (window as any).snaptr;
+    if (current === ours) return 'ours';
+    return !adopted && isSnapTr(current) ? 'replaced' : 'foreign';
   } catch {
     return 'foreign';
   }
 }
 
+/** Calls snaptr as the Container: the stub does not count it as someone else's call. */
+function callAsContainer(snaptr: any, ...args: unknown[]): void {
+  snaptr.__datalyrCalling = true;
+  try { snaptr(...args); } finally { snaptr.__datalyrCalling = false; }
+}
+
+/** Commands that mean another install is using our stub. */
+const FOREIGN_COMMANDS = new Set(['init', 'track']);
+
 export class SnapPixel {
   private stub: any = null;
   private pixelId: string | null = null;
   private companion = false;
+  /** window.snaptr is Snap's own (scevent.min.js replaced our stub). */
+  private adopted = false;
   private queuedLogged = false;
 
   isCompanion(): boolean {
@@ -186,6 +215,10 @@ export class SnapPixel {
     (function (e: any, t: Document, n: string) {
       if (e.snaptr) return;
       const a: any = e.snaptr = function () {
+        // An init / track the Container did not make: another install reuses
+        // this stub. Flag it; every later send of ours stands down.
+        // eslint-disable-next-line prefer-rest-params
+        if (!a.__datalyrCalling && FOREIGN_COMMANDS.has(arguments[0])) a.__datalyrForeign = true;
         // eslint-disable-next-line prefer-rest-params
         a.handleRequest ? a.handleRequest.apply(a, arguments) : a.queue.push(arguments);
       };
@@ -199,7 +232,7 @@ export class SnapPixel {
       if (u?.parentNode) u.parentNode.insertBefore(r, u);
       else t.head.appendChild(r);
     })(host, document, SNAP_PIXEL_SCRIPT);
-    host.snaptr('init', pixelId);
+    callAsContainer(host.snaptr, 'init', pixelId);
     this.stub = host.snaptr;
     this.pixelId = pixelId;
     ctx.log('Snap Pixel initialized');
@@ -210,10 +243,16 @@ export class SnapPixel {
     if (!this.stub || !this.pixelId || this.companion || !ctx.allowed()) return false;
     const pixelId = typeof config?.pixel_id === 'string' ? config.pixel_id : '';
     if (pixelId !== this.pixelId) return false;
-    if (snapTrState(this.stub) === 'foreign') {
+    const state = snapTrState(this.stub, this.adopted);
+    if (state === 'foreign') {
       this.companion = true;
-      ctx.log?.('Snap Pixel: another install took window.snaptr or added scevent.js; the Container stops sending');
+      ctx.log?.('Snap Pixel: another install uses or took window.snaptr, or added scevent.js; the Container stops sending');
       return false;
+    }
+    if (state === 'replaced') {
+      ctx.log?.("Snap Pixel: window.snaptr was replaced by Snap's own code; sending through it");
+      this.stub = (window as any).snaptr;
+      this.adopted = true;
     }
     const name = snapEventNameFor(event.name, config);
     if (!name) return false;
@@ -224,8 +263,8 @@ export class SnapPixel {
     const ruleCurrency = Object.prototype.hasOwnProperty.call(currencies, event.name) ? currencies[event.name] : undefined;
     const parameters = snapTrackParameters(event, { purchase, sendValue, ruleCurrency });
     if (!parameters) return false;
-    this.stub('track', name, parameters);
-    if (typeof this.stub.handleRequest !== 'function') {
+    callAsContainer(this.stub, 'track', name, parameters);
+    if (!this.adopted && typeof this.stub.handleRequest !== 'function') {
       if (!this.queuedLogged) {
         this.queuedLogged = true;
         ctx.log?.('Snap Pixel: scevent.min.js has not run (yet); events wait in its queue and are not reported delivered');
