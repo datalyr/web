@@ -15,6 +15,15 @@ import { dataEncryption } from './encryption'; // SEC-03 Fix
 import { AutoIdentifyManager } from './auto-identify';
 import { StripeSessionWatcher } from './stripe-session';
 import { applyRemoteConfig, type SdkRemoteConfig } from './config';
+import {
+  MAX_EARLY_CALLS,
+  forwardStubQueue,
+  isEarlyCallStub,
+  orderEarlyCalls,
+  readEarlyCalls,
+  replayEarlyCall,
+  type EarlyCall,
+} from './early-queue';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
@@ -147,6 +156,9 @@ class Datalyr {
   private containerReady?: Promise<void>;
   // FIXED (ISSUE-01): Async initialization promise to prevent race conditions
   private initializationPromise: Promise<void> | null = null;
+  // Early-call queue (see early-queue.ts): calls the page queued on the inline
+  // stub before this script loaded. null = no stub on the page (nothing to do).
+  private earlyCalls: EarlyCall[] | null = null;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured (Issue #14)
@@ -238,6 +250,11 @@ class Datalyr {
     // Check opt-out AFTER cookies configured (Issue #14)
     this.optedOut = this.cookies.get('__dl_opt_out') === 'true';
 
+    // Early-call queue: consent the page queued before this script loaded is
+    // recorded first (setConsent before init only persists it), so the read
+    // below gates tracking from the very first event.
+    this.replayEarlyConsent();
+
     // Load persisted consent so shouldTrack()/container gating honor it from the
     // first event (setConsent persists it; see optOut for the enforcement on opt-out).
     this.consent = storage.get('dl_consent', null);
@@ -328,6 +345,59 @@ class Datalyr {
 
     this.initialized = true;
     this.log('SDK initialized');
+
+    // Early-call queue: the rest of the queued calls (opt-out / opt-in, then
+    // identify, then everything else). Runs before the first await of
+    // initializeAsync resolves, so a queued opt-out still stops the first page view.
+    this.replayEarlyCalls();
+  }
+
+  /** Queued setConsent calls, applied before init() reads the stored consent. */
+  private replayEarlyConsent(): void {
+    if (!this.earlyCalls) return;
+    try {
+      for (const call of this.earlyCalls) {
+        if (call.method === 'setConsent') replayEarlyCall(this, call);
+      }
+    } catch {
+      // never blocks init
+    }
+  }
+
+  /** Every other queued call, in the documented order; the queue is then empty. */
+  private replayEarlyCalls(): void {
+    const calls = this.earlyCalls;
+    if (!calls) return;
+    this.earlyCalls = [];
+    try {
+      for (const call of orderEarlyCalls(calls)) {
+        if (call.method === 'setConsent') continue; // applied in replayEarlyConsent
+        replayEarlyCall(this, call);
+      }
+      this.log(`Replayed ${calls.length} early call(s)`);
+    } catch {
+      // never blocks init
+    }
+  }
+
+  /**
+   * A call pushed onto the stub's queue after this instance took it over: kept
+   * until init() (same cap) or, once initialised, made at once.
+   */
+  protected receiveEarlyCall(call: EarlyCall): void {
+    if (this.initialized) {
+      if (call.method === 'init') return;
+      replayEarlyCall(this, call);
+      return;
+    }
+    if (!this.earlyCalls) this.earlyCalls = [];
+    if (this.earlyCalls.length >= MAX_EARLY_CALLS) return;
+    if (call.method === 'init') {
+      this.earlyCalls.push(call);
+      return;
+    }
+    if (orderEarlyCalls([call]).length === 0) return; // unknown method: dropped
+    this.earlyCalls.push(call);
   }
 
   /**
@@ -3115,6 +3185,7 @@ class Datalyr {
     this.superProperties = {};
     this.userProperties = {};
     this.errors = [];
+    this.earlyCalls = null;
     this.initialized = false;
 
     this.log('SDK destroyed');
@@ -3136,8 +3207,40 @@ export function createDatalyrInstance(): Datalyr {
 // prior tag's instance or a package singleton) so npm/ESM/CJS consumers retain
 // the established one-global behavior. Workspace conflict resolution belongs
 // to the CDN bootstrap, which has the authoritative script-tag configuration.
-const datalyr: Datalyr =
-  (typeof window !== 'undefined' && (window as any).datalyr) || createDatalyrInstance();
+const existingGlobal: any = typeof window !== 'undefined' ? (window as any).datalyr : undefined;
+const datalyr: Datalyr = isEarlyCallStub(existingGlobal)
+  ? adoptEarlyCallStub(existingGlobal)
+  : (existingGlobal || createDatalyrInstance());
+
+/**
+ * The page pasted the early-call stub (README) above the script: create the
+ * real instance in its place and keep the queued calls for init(). When no
+ * script tag initialises the SDK (no data-workspace-id), the first queued
+ * init() is made once this script has finished running.
+ */
+function adoptEarlyCallStub(stub: any): Datalyr {
+  const instance = createDatalyrInstance();
+  try {
+    const calls = readEarlyCalls(stub);
+    (instance as any).earlyCalls = calls;
+    forwardStubQueue(stub, (call) => (instance as any).receiveEarlyCall(call));
+    setTimeout(() => {
+      try {
+        if ((instance as any).initialized) return;
+        const queuedInit = ((instance as any).earlyCalls as EarlyCall[] | null)
+          ?.find((call) => call.method === 'init');
+        if (queuedInit && queuedInit.args[0] && typeof queuedInit.args[0] === 'object') {
+          instance.init(queuedInit.args[0] as DatalyrConfig);
+        }
+      } catch {
+        // a bad queued init must not throw into the page
+      }
+    }, 0);
+  } catch {
+    // never throws: the instance still works without the queue
+  }
+  return instance;
+}
 
 // Expose global API
 if (typeof window !== 'undefined') {
