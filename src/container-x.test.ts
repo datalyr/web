@@ -120,7 +120,6 @@ describe('X Pixel: loading and gating', () => {
       reddit: { enabled: true, pixel_id: 't2_abc', events: { purchase: 'Purchase' } },
       microsoft: { enabled: true, tag_id: '12345678', events: { purchase: 'purchase' } },
       ga4: { enabled: true, measurement_id: 'G-ABC123', events: { purchase: 'purchase' } },
-      snapchat: { enabled: true, pixel_id: 'abc-123', events: { purchase: 'PURCHASE' } },
     };
     respond({ ...x(), ...pending });
     manager = await started();

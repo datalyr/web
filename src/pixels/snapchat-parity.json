@@ -1,0 +1,66 @@
+{
+  "about": "Snap Pixel <-> Snapchat Conversions API dedup parity (V1.1 P18 D5/W5). The SAME inputs must give the pixel's client_dedup_id == the sender's top-level event_id, the pixel's event name == the sender's event_name, and (PURCHASE) the pixel's transaction_id == the sender's custom_data.order_id. Used verbatim by datalyr/datalyr infra/cloudflare/postback/tests/snapchat-pixel-parity.test.js and datalyr/web src/pixels/snapchat-parity.json. KEEP THE TWO FILES IDENTICAL.",
+  "pixel_id": "4f0f1c2e-9a3b-4d5c-8e6f-7a8b9c0d1e2f",
+  "cases": [
+    {
+      "name": "PURCHASE with order_id",
+      "event": { "event_id": "evt_snap_purchase_1", "event_name": "purchase", "event_data": { "value": 49.99, "currency": "USD", "order_id": "Ord-77" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "PURCHASE" },
+      "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_1", "transaction_id": "Ord-77" }
+    },
+    {
+      "name": "PURCHASE with a numeric order id",
+      "event": { "event_id": "evt_snap_purchase_2", "event_name": "purchase", "event_data": { "value": 12, "currency": "USD", "order_id": 6896206413937 } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "PURCHASE" },
+      "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_2", "transaction_id": "6896206413937" }
+    },
+    {
+      "name": "PURCHASE with transaction_id only",
+      "event": { "event_id": "evt_snap_purchase_3", "event_name": "order_completed", "event_data": { "value": 30, "currency": "EUR", "transaction_id": "pi_3QabcDEF" } },
+      "rule": { "trigger_event_name": "order_completed", "platform_event_name": "PURCHASE" },
+      "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_3", "transaction_id": "pi_3QabcDEF" }
+    },
+    {
+      "name": "PURCHASE: order_id wins over transaction_id",
+      "event": { "event_id": "evt_snap_purchase_4", "event_name": "purchase", "event_data": { "value": 5, "currency": "USD", "order_id": "A1", "transaction_id": "B2" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "PURCHASE" },
+      "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_4", "transaction_id": "A1" }
+    },
+    {
+      "name": "PURCHASE without an order id",
+      "event": { "event_id": "evt_snap_purchase_5", "event_name": "purchase", "event_data": { "value": 9.5, "currency": "USD" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "PURCHASE" },
+      "expected": { "event_name": "PURCHASE", "client_dedup_id": "evt_snap_purchase_5", "transaction_id": null }
+    },
+    {
+      "name": "SIGN_UP, uppercase UUID event id kept byte for byte",
+      "event": { "event_id": "B6F1C2A0-7D1E-4C9B-9A51-0F7E1D2C3B4A", "event_name": "signup", "event_data": {} },
+      "rule": { "trigger_event_name": "signup", "platform_event_name": "SIGN_UP" },
+      "expected": { "event_name": "SIGN_UP", "client_dedup_id": "B6F1C2A0-7D1E-4C9B-9A51-0F7E1D2C3B4A", "transaction_id": null }
+    },
+    {
+      "name": "ADD_CART",
+      "event": { "event_id": "evt_snap_cart_1", "event_name": "add_to_cart", "event_data": { "value": 20, "currency": "USD" } },
+      "rule": { "trigger_event_name": "add_to_cart", "platform_event_name": "ADD_CART" },
+      "expected": { "event_name": "ADD_CART", "client_dedup_id": "evt_snap_cart_1", "transaction_id": null }
+    },
+    {
+      "name": "PAGE_VIEW",
+      "event": { "event_id": "evt_snap_pv_1", "event_name": "pageview", "event_data": { "url": "https://shop.example/landing" } },
+      "rule": { "trigger_event_name": "pageview", "platform_event_name": "PAGE_VIEW" },
+      "expected": { "event_name": "PAGE_VIEW", "client_dedup_id": "evt_snap_pv_1", "transaction_id": null }
+    },
+    {
+      "name": "no rule event name: the trigger name, as the sender falls back",
+      "event": { "event_id": "evt_snap_sub_1", "event_name": "SUBSCRIBE", "event_data": {} },
+      "rule": { "trigger_event_name": "SUBSCRIBE", "platform_event_name": null },
+      "expected": { "event_name": "SUBSCRIBE", "client_dedup_id": "evt_snap_sub_1", "transaction_id": null }
+    },
+    {
+      "name": "a name Snap's pixel does not spell that way: server only, the browser sends nothing",
+      "event": { "event_id": "evt_snap_lower_1", "event_name": "signup", "event_data": {} },
+      "rule": { "trigger_event_name": "signup", "platform_event_name": "sign_up" },
+      "expected": { "event_name": "sign_up", "client_dedup_id": "evt_snap_lower_1", "transaction_id": null, "browser": false }
+    }
+  ]
+}
