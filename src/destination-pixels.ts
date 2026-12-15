@@ -177,7 +177,8 @@ export class DestinationPixelsLoader {
           script.async = true;
           script.dataset.datalyrPixel = 'module';
           // No crossOrigin, as for the replay module (no ACAO on track.datalyr.com).
-        }, { onload: done, onerror: done }); // blocked (CSP, ad blocker, 404): no pixel, never retried
+          // Loaded but not registered (an HTML 200 from the customer's host): track.datalyr.com once.
+        }, { onload: done, onerror: done, verify: () => registeredPixelsModule() !== null }); // blocked (CSP, ad blocker, 404): no pixel, never retried
       } catch {
         resolve(null);
       }

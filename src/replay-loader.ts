@@ -274,6 +274,8 @@ export class ReplayLoader {
         },
         // Blocked (CSP, ad blocker, 404) after any fallback: record nothing, never retry on this page.
         onerror: () => { this.recorder = null; },
+        // Loaded but not registered (an HTML 200 from the customer's host): track.datalyr.com once.
+        verify: () => this.registered() !== null,
       });
     } catch {
       // best-effort: replay must never break the page or tracking

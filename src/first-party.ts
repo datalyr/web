@@ -9,21 +9,24 @@
  *
  * The own origin is read from this script's own src, like dl.bootstrap.js does
  * (document.currentScript while the bundle runs; else the last script tag with
- * data-workspace-id). It counts only when it is https, not a datalyr.com host,
+ * data-workspace-id whose src ends in /dl.js or /dl.min.js). It counts only when it is https, not a datalyr.com host,
  * and the path is `/dl.js` (what the edge serves), so an npm bundle or a CDN
  * copy (unpkg, jsdelivr) never qualifies. Both switches are off unless the
  * config says exactly true. Nothing here throws.
  */
 const DATALYR_HOST = /(^|\.)datalyr\.com$/i;
 const EDGE_SCRIPT_PATH = /^\/dl\.js$/;
+/** A script tag that is dl.js itself (query/hash ignored). */
+const DL_SCRIPT_FILE = /\/dl(\.min)?\.js(?:[?#].*)?$/;
 
 function readOwnScriptSrc(): string {
   try {
     if (typeof document === 'undefined') return '';
     const current = document.currentScript as HTMLScriptElement | null;
     if (current && current.src) return current.src;
+    // No currentScript (e.g. a loader injected it): only a tag that is dl.js itself.
     const tagged = Array.from(document.getElementsByTagName('script')).reverse()
-      .find((s) => s.getAttribute && s.getAttribute('data-workspace-id') && s.src);
+      .find((s) => s.getAttribute && s.getAttribute('data-workspace-id') && s.src && DL_SCRIPT_FILE.test(s.src));
     return tagged ? tagged.src : '';
   } catch {
     return '';
@@ -65,8 +68,8 @@ export function moduleBase(fallback: string): string {
   return firstPartyOrigin() ?? fallback;
 }
 
-/** Google tag ids the gateway path accepts (G-, AW-, GT-, GTM-, DC-, ...). */
-const TAG_ID = /^[A-Z]{1,4}-[A-Z0-9]{2,30}$/;
+/** Google tag ids the gateway path accepts; the same rule as the edge route. */
+const TAG_ID = /^(G|AW|GT|DC|GTM)-[A-Z0-9]{4,15}$/;
 
 /**
  * gtag.js URL for a tag id: `https://<own domain>/gtg/<ID>/?id=<ID>` (ID upper
@@ -84,26 +87,47 @@ export function googleTagGatewayUrl(tagId: unknown): string | null {
 /**
  * Append a script; when `fallbackSrc` is given and the first load errors, try
  * it once (a new script element). onerror runs only when no load is left.
+ * With a fallback, two more reasons to fall back once:
+ * - `verify`: the first script loaded but did not register (e.g. a host that
+ *   answers every path with an HTML page and status 200);
+ * - `timeoutMs`: the first script has neither loaded nor failed by then (a
+ *   late first load is ignored).
  */
 export function appendScriptWithFallback(
   src: string,
   fallbackSrc: string | null,
   setup: (script: HTMLScriptElement) => void,
-  handlers: { onload?: () => void; onerror?: () => void } = {},
+  handlers: { onload?: () => void; onerror?: () => void; verify?: () => boolean; timeoutMs?: number } = {},
   parent: HTMLElement = document.head || document.documentElement,
 ): HTMLScriptElement {
   const script = document.createElement('script');
   script.src = src;
   setup(script);
-  script.onload = () => handlers.onload?.();
-  script.onerror = () => {
-    if (fallbackSrc && fallbackSrc !== src) {
+  const canFallBack = !!fallbackSrc && fallbackSrc !== src;
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const verified = (): boolean => {
+    if (!canFallBack || !handlers.verify) return true;
+    try { return handlers.verify() === true; } catch { return false; }
+  };
+  const finish = (ok: boolean) => {
+    if (settled) return;
+    settled = true;
+    if (timer !== undefined) clearTimeout(timer);
+    if (ok) { handlers.onload?.(); return; }
+    if (canFallBack) {
       try { script.remove(); } catch { /* ignore */ }
-      appendScriptWithFallback(fallbackSrc, null, setup, handlers, parent);
+      appendScriptWithFallback(fallbackSrc as string, null, setup, { onload: handlers.onload, onerror: handlers.onerror }, parent);
       return;
     }
     handlers.onerror?.();
   };
+  script.onload = () => finish(verified());
+  script.onerror = () => finish(false);
+  if (canFallBack && handlers.timeoutMs && handlers.timeoutMs > 0) {
+    // Still loading at the deadline: the usual host now, unless the module is already there.
+    timer = setTimeout(() => finish(!!handlers.verify && verified()), handlers.timeoutMs);
+  }
   parent.appendChild(script);
   return script;
 }

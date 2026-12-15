@@ -271,6 +271,8 @@ function companionGtagReady(tagId: string): boolean {
 /** consent_tools hold limits: per destination, and how long a held event stays sendable. */
 export const MAX_HELD_EVENTS_PER_DESTINATION = 25;
 export const HELD_EVENT_MAX_AGE_MS = 30 * 60 * 1000;
+/** google_tag_gateway: fall back to googletagmanager.com when the gateway has not loaded by then. */
+export const GOOGLE_TAG_GATEWAY_TIMEOUT_MS = 3000;
 /** consent_rules key for the workspace's custom container scripts (default rule: marketing). */
 export const CUSTOM_SCRIPTS_CONSENT_KEY = 'custom_scripts';
 
@@ -1398,7 +1400,18 @@ export class ContainerManager {
       // dl.js came from it, falling back once to googletagmanager.com. Off = as before.
       const gatewaySrc = googleTagGatewayUrl(config.tag_id);
       if (gatewaySrc) {
-        appendScriptWithFallback(gatewaySrc, googleSrc, (s) => { s.async = true; }, {}, document.head);
+        // Falls back once when the gateway errors, answers with something that is not
+        // gtag.js (no Google tag registered), or has not loaded within the timeout.
+        const host = window as any;
+        const before = !!host.google_tag_manager;
+        const tagId = String(config.tag_id).trim().toUpperCase();
+        appendScriptWithFallback(gatewaySrc, googleSrc, (s) => { s.async = true; }, {
+          verify: () => {
+            const gtm = host.google_tag_manager;
+            return !!gtm && (gtm[tagId] !== undefined || !before);
+          },
+          timeoutMs: GOOGLE_TAG_GATEWAY_TIMEOUT_MS,
+        }, document.head);
       } else {
         const script = document.createElement('script');
         script.async = true;

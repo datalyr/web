@@ -11,13 +11,14 @@ import {
   setFirstPartySwitches,
   setOwnScriptSrcForTests,
 } from './first-party';
-import { DestinationPixelsLoader, PIXELS_GLOBAL } from './destination-pixels';
+import { DestinationPixelsLoader, PIXELS_API, PIXELS_GLOBAL } from './destination-pixels';
 import { ReplayLoader } from './replay-loader';
-import { ContainerManager } from './container';
+import { ContainerManager, GOOGLE_TAG_GATEWAY_TIMEOUT_MS } from './container';
 
 const OWN = 'https://t.example.com/dl.js';
 const scripts = (part: string) => Array.from(document.querySelectorAll('script')).filter((s) => s.src.includes(part));
 const fail = (script: HTMLScriptElement) => script.onerror?.(new Event('error'));
+const load = (script: HTMLScriptElement) => (script.onload as any)?.(new Event('load'));
 
 afterEach(() => {
   setFirstPartySwitches(null);
@@ -26,6 +27,8 @@ afterEach(() => {
   delete (window as any)[PIXELS_GLOBAL];
   delete (window as any).gtag;
   delete (window as any).dataLayer;
+  delete (window as any).google_tag_manager;
+  jest.useRealTimers();
 });
 
 describe('own origin', () => {
@@ -40,6 +43,44 @@ describe('own origin', () => {
     ['', null],
   ])('%s → %s', (src, origin) => {
     expect(firstPartyOrigin(src)).toBe(origin);
+  });
+});
+
+describe('own script without document.currentScript', () => {
+  function loadFresh(): typeof import('./first-party') {
+    let mod!: typeof import('./first-party');
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      mod = require('./first-party');
+    });
+    return mod;
+  }
+  function tag(src: string, workspace = true): void {
+    const s = document.createElement('script');
+    s.src = src;
+    if (workspace) s.setAttribute('data-workspace-id', 'ws_pub');
+    document.head.appendChild(s);
+  }
+  test('only a tag that is dl.js (or dl.min.js) with data-workspace-id counts', () => {
+    tag('https://t.example.com/dl.js');
+    tag('https://other.example.com/widget.js'); // later, tagged, but not dl.js
+    expect(loadFresh().firstPartyOrigin()).toBe('https://t.example.com');
+  });
+  test('no dl.js tag: nothing (not another tagged script)', () => {
+    tag('https://other.example.com/widget.js');
+    tag('https://t.example.com/dl.js', false);
+    expect(loadFresh().firstPartyOrigin()).toBeNull();
+  });
+});
+
+describe('Google tag id rule (same as the edge)', () => {
+  test.each([
+    ['G-ABC123', true], ['AW-123456789', true], ['GTM-K9X2LQ', true], ['GT-ABCD', true], ['DC-1234', true],
+    ['UA-12345', false], ['G-ABC', false], ['XYZ-ABCDEF', false], ['G-' + 'A'.repeat(16), false], ['G-ABC_12', false],
+  ])('%s → %s', (id, ok) => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ google_tag_gateway: true });
+    expect(googleTagGatewayUrl(id) !== null).toBe(ok);
   });
 });
 
@@ -104,6 +145,38 @@ describe('dl.pixels module', () => {
   });
 });
 
+describe('module loaded but not registered (host answered with HTML 200)', () => {
+  test('dl.pixels: falls back once to track.datalyr.com', async () => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ first_party_modules: true });
+    const pending = new DestinationPixelsLoader('1.11.0', 1000).get();
+    load(scripts('dl.pixels.')[0]);
+    expect(scripts('dl.pixels.').map((s) => s.src)).toEqual(['https://track.datalyr.com/dl.pixels.1.11.0.js']);
+    const module = { api: PIXELS_API, load: jest.fn(), track: jest.fn() };
+    (window as any)[PIXELS_GLOBAL] = module;
+    load(scripts('dl.pixels.')[0]);
+    await expect(pending).resolves.toBe(module);
+  });
+  test('dl.pixels: registered on the own origin = no fallback', async () => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ first_party_modules: true });
+    const pending = new DestinationPixelsLoader('1.11.0', 1000).get();
+    const module = { api: PIXELS_API, load: jest.fn(), track: jest.fn() };
+    (window as any)[PIXELS_GLOBAL] = module;
+    load(scripts('dl.pixels.')[0]);
+    expect(scripts('dl.pixels.').map((s) => s.src)).toEqual(['https://t.example.com/dl.pixels.1.11.0.js']);
+    await expect(pending).resolves.toBe(module);
+  });
+  test('verify without a fallback is not asked (off = as before)', () => {
+    const onload = jest.fn();
+    const verify = jest.fn(() => false);
+    appendScriptWithFallback('https://a.example/x.js', null, () => undefined, { onload, verify });
+    load(scripts('a.example')[0]);
+    expect(verify).not.toHaveBeenCalled();
+    expect(onload).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('dl.replay module', () => {
   const ctx = {
     workspaceId: 'ws_pub', sdkVersion: '1.11.0', endpoint: 'https://replay.datalyr.com/replay',
@@ -112,6 +185,13 @@ describe('dl.replay module', () => {
   test('off: track.datalyr.com', () => {
     setOwnScriptSrcForTests(OWN);
     new ReplayLoader(ctx as any).sync('replay', '1.11.0');
+    expect(scripts('dl.replay.').map((s) => s.src)).toEqual(['https://track.datalyr.com/dl.replay.1.11.0.js']);
+  });
+  test('on: loaded on the own origin but not registered: track.datalyr.com once', () => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ first_party_modules: true });
+    new ReplayLoader(ctx as any).sync('replay', '1.11.0');
+    load(scripts('dl.replay.')[0]);
     expect(scripts('dl.replay.').map((s) => s.src)).toEqual(['https://track.datalyr.com/dl.replay.1.11.0.js']);
   });
   test('on: own origin first, track.datalyr.com once on error', () => {
@@ -153,5 +233,40 @@ describe('Google tag', () => {
     expect(scripts('gtag/js').map((s) => s.src)).toEqual(['https://www.googletagmanager.com/gtag/js?id=G-ABC123']);
     expect(scripts('/gtg/')).toHaveLength(0);
     m.cleanupAllIframes();
+  });
+  test('on: gateway loaded but no Google tag registered (HTML 200): googletagmanager.com once', async () => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ google_tag_gateway: true });
+    const m = await container();
+    load(scripts('/gtg/')[0]);
+    expect(scripts('gtag/js').map((s) => s.src)).toEqual(['https://www.googletagmanager.com/gtag/js?id=G-ABC123']);
+    m.cleanupAllIframes();
+  });
+  test('on: gateway loaded and registered: no fallback', async () => {
+    setOwnScriptSrcForTests(OWN);
+    setFirstPartySwitches({ google_tag_gateway: true });
+    const m = await container();
+    (window as any).google_tag_manager = { 'G-ABC123': {} };
+    load(scripts('/gtg/')[0]);
+    expect(scripts('gtag/js')).toHaveLength(0);
+    expect(scripts('/gtg/')).toHaveLength(1);
+    m.cleanupAllIframes();
+  });
+  test('gateway still loading at the timeout (3 s): googletagmanager.com, a late gateway load is ignored', () => {
+    jest.useFakeTimers();
+    const onload = jest.fn();
+    const gateway = appendScriptWithFallback('https://t.example.com/gtg/G-ABC123/?id=G-ABC123',
+      'https://www.googletagmanager.com/gtag/js?id=G-ABC123', () => undefined,
+      { onload, verify: () => false, timeoutMs: GOOGLE_TAG_GATEWAY_TIMEOUT_MS });
+    expect(GOOGLE_TAG_GATEWAY_TIMEOUT_MS).toBe(3000);
+    jest.advanceTimersByTime(GOOGLE_TAG_GATEWAY_TIMEOUT_MS - 1);
+    expect(scripts('gtag/js')).toHaveLength(0);
+    jest.advanceTimersByTime(1);
+    expect(scripts('gtag/js')).toHaveLength(1);
+    load(gateway); // late: ignored
+    expect(scripts('gtag/js')).toHaveLength(1);
+    expect(onload).not.toHaveBeenCalled();
+    load(scripts('gtag/js')[0]);
+    expect(onload).toHaveBeenCalledTimes(1);
   });
 });
