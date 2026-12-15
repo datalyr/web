@@ -172,6 +172,7 @@ describe('Snap Pixel: other installs', () => {
   test('inline base code, a Shopify app pixel config naming the pixel id', () => {
     expect(snapPixelOnPage(PIXEL)).toBe(false);
     const inline = document.createElement('script');
+    inline.type = 'text/plain'; // parsed, not run (jsdom would run it)
     inline.text = "(function(e,t,n){})(window,document,'https://sc-static.net/scevent.min.js'); snaptr('init', 'abc');";
     document.head.appendChild(inline);
     expect(snapPixelOnPage(PIXEL)).toBe(true);
