@@ -81,6 +81,7 @@ describe('Reddit Pixel: loading', () => {
     expect(redditPixelOnPage(PIXEL)).toBe(true);
     reset();
     const inline = document.createElement('script');
+    inline.type = 'text/plain'; // jsdom would run it; the detector reads the text either way
     inline.text = "!function(w,d){}(window,document);// https://www.redditstatic.com/ads/pixel.js\nrdt('init','t2_x');";
     document.head.appendChild(inline);
     expect(redditPixelOnPage(PIXEL)).toBe(true);
