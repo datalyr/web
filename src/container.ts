@@ -1381,7 +1381,7 @@ export class ContainerManager {
           const prior = initialized[platform];
           const current = data?.pixels?.[platform];
           const id = platform === 'google' ? 'tag_id' : platform === 'applovin' ? 'event_key'
-            : platform === 'linkedin' ? 'partner_id' : 'pixel_id';
+            : platform === 'linkedin' ? 'partner_id' : platform === 'ga4' ? 'measurement_id' : 'pixel_id';
           if (prior?.enabled === true && current?.enabled === true
             && typeof current[id] === 'string' && current[id].length > 0
             && current[id] === (prior as any)[id]) {
