@@ -398,7 +398,9 @@ export interface PixelConfig {
   pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
   reddit?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
   microsoft?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
-  ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
+  /** GA4 tag (src/pixels/ga4.ts): only while ingest's GA4 gate is on. Purchases only;
+   *  `values` / `currencies` as for X. Separate from `google` (the Google tag). */
+  ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string>; values?: string[]; currencies?: Record<string, string> };
   snapchat?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
 }
 
@@ -965,6 +967,11 @@ export class ContainerManager {
     if (this.pixels.linkedin?.enabled === true && this.pixels.linkedin.partner_id) {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
+    // The GA4 tag: same module, same gates; after the Google tag above, whose
+    // gtag.js it reuses (never a second load); its config counts GA4's page view.
+    if (this.pixels.ga4?.enabled === true && this.pixels.ga4.measurement_id) {
+      this.startDestinationPixel('ga4', this.pixels.ga4);
+    }
   }
 
   /** Marketing consent (the container gate) and no DNT / GPC / US opt-out. */
@@ -1365,7 +1372,7 @@ export class ContainerManager {
     // Authorization is request-scoped, never a positive cached decision. Do not
     // execute newly returned scripts or initialize a new destination here.
     const pixels: PixelConfig = { whop: initialized.whop };
-    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin'] as const;
+    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'ga4'] as const;
     if (platforms.some(platform => initialized[platform]?.enabled === true)) {
       try {
         const data = await this.readConfiguration('pixel_forwarding');
@@ -1521,8 +1528,12 @@ export class ContainerManager {
       mirror('linkedin', this.trackToDestinationPixel('linkedin', pixels.linkedin, eventName, destinationProperties, eventId,
         { ids, data: destinationData }));
     }
+    // GA4: purchases only (the module checks ingest's map); its config already counted the page view.
+    if (destinations && pixels?.ga4?.enabled === true && !isPageEvent(eventName)) {
+      mirror('ga4', this.trackToDestinationPixel('ga4', pixels.ga4, eventName, destinationProperties, eventId, { ids, data: destinationData }));
+    }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
-    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin'].filter((platform) => delivered.has(platform));
+    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'ga4'].filter((platform) => delivered.has(platform));
   }
 
   /**
