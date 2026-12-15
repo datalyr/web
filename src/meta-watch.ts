@@ -17,6 +17,18 @@
  */
 const TRACK_METHODS: Record<string, number> = { track: 1, trackCustom: 1, trackSingle: 2, trackSingleCustom: 2 };
 const MAX_NAMES = 50;
+
+// Meta Pixel standard events (reference verified 2026-09-15:
+// https://developers.facebook.com/documentation/meta-pixel/reference).
+// Also used by container.ts.
+export const META_STANDARD_EVENTS = new Set([
+  'PageView', 'AddPaymentInfo', 'AddToCart', 'AddToWishlist', 'CompleteRegistration',
+  'Contact', 'CustomizeProduct', 'Donate', 'FindLocation', 'InitiateCheckout',
+  'Lead', 'Purchase', 'Schedule', 'Search', 'StartTrial', 'SubmitApplication',
+  'Subscribe', 'ViewContent',
+]);
+/** Every non-standard event name counts here: free text never leaves the page (no PII). */
+export const META_CUSTOM_BUCKET = 'custom';
 export const META_WATCH_POLL_MS = 500;
 export const META_WATCH_POLL_FOR_MS = 30 * 1000;
 
@@ -32,7 +44,8 @@ function eventName(args: ArrayLike<unknown>): string | null {
   const at = TRACK_METHODS[String(args[0])];
   if (!at) return null;
   const name = args[at];
-  return typeof name === 'string' && name ? name.slice(0, 64) : null;
+  if (typeof name !== 'string' || !name) return null;
+  return META_STANDARD_EVENTS.has(name) ? name : META_CUSTOM_BUCKET;
 }
 
 export class MetaPixelWatch {

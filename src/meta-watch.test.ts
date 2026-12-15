@@ -31,6 +31,17 @@ afterEach(() => {
 });
 
 describe('Meta pixel watch', () => {
+  test('only Meta standard event names are kept; anything else counts as custom', () => {
+    metaBaseCode();
+    watch = new MetaPixelWatch();
+    watch.start();
+    const fbq = (window as any).fbq;
+    fbq('track', 'user@example.com');
+    fbq('trackCustom', 'order_12345_jane');
+    fbq('track', 'Purchase', { value: 1 });
+    expect(watch.snapshot()).toEqual({ custom: 2, Purchase: 1 });
+  });
+
   test('wraps an fbq already on the page; counts queued and later calls by event name', () => {
     metaBaseCode();
     const original = (window as any).fbq;
@@ -45,7 +56,8 @@ describe('Meta pixel watch', () => {
     fbq('trackSingle', '123', 'Purchase', { value: 5 });
     fbq('trackSingleCustom', '123', 'Quiz');
     fbq('set', 'autoConfig', false, '123');
-    expect(watch.snapshot()).toEqual({ PageView: 1, Lead: 1, Quiz: 2, Purchase: 1 });
+    // Custom names are never kept (could carry anything): one 'custom' bucket.
+    expect(watch.snapshot()).toEqual({ PageView: 1, Lead: 1, custom: 2, Purchase: 1 });
     // Every call went to the real fbq, unchanged and in order.
     const queued = original.queue.map((a: IArguments) => Array.from(a));
     expect(queued).toEqual([

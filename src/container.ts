@@ -8,18 +8,11 @@ import { sha256Hex } from './utils';
 import { DestinationPixelsLoader, destinationPrivacyOptOut, pixelIdFields } from './destination-pixels';
 import type { DestinationPixelPlatform, PixelLoadStatus } from './destination-pixels';
 import type { SdkRemoteConfig } from './config';
-import { asOwnMetaCall } from './meta-watch';
+import { asOwnMetaCall, META_STANDARD_EVENTS } from './meta-watch';
 import type { SendLogKind } from './send-log';
 
-// Meta Pixel reference, verified 2026-09-15:
-// https://developers.facebook.com/documentation/meta-pixel/reference
-// PageView uses track in the base Pixel implementation as well.
-const META_STANDARD_EVENTS = new Set([
-  'PageView', 'AddPaymentInfo', 'AddToCart', 'AddToWishlist', 'CompleteRegistration',
-  'Contact', 'CustomizeProduct', 'Donate', 'FindLocation', 'InitiateCheckout',
-  'Lead', 'Purchase', 'Schedule', 'Search', 'StartTrial', 'SubmitApplication',
-  'Subscribe', 'ViewContent',
-]);
+// Meta standard events: META_STANDARD_EVENTS in meta-watch.ts (reference verified
+// 2026-09-15). PageView uses track in the base Pixel implementation as well.
 
 /**
  * Shopify app pixels ("companion mode").
@@ -463,6 +456,7 @@ export class ContainerManager {
   /** consent_tools: custom-script triggers skipped while their rule (key `custom_scripts`) was not met. */
   private deferredScriptTriggers = new Set<string>();
   private onSendLog?: (destination: string, kind: SendLogKind, n?: number) => void;
+  private droppedBot?: () => boolean;
 
   constructor(options: {
     workspaceId: string;
@@ -478,6 +472,8 @@ export class ContainerManager {
     destinationGate?: (destination: string) => boolean;
     /** browser_send_log: count hook (destination key, what happened, how many). */
     onSendLog?: (destination: string, kind: SendLogKind, n?: number) => void;
+    /** browser_bot_drop: this visitor is an automated browser whose events are dropped. */
+    droppedBot?: () => boolean;
   }) {
     this.workspaceId = options.workspaceId;
     // Container scripts use the same endpoint as tracking (ingest)
@@ -488,6 +484,7 @@ export class ContainerManager {
     this.onRemoteConfig = options.onRemoteConfig;
     this.destinationGate = options.destinationGate;
     this.onSendLog = options.onSendLog;
+    this.droppedBot = options.droppedBot;
     this.platform = options.platform;
     this.destinationPixels = new DestinationPixelsLoader(options.sdkVersion || 'latest');
 
@@ -981,7 +978,8 @@ export class ContainerManager {
     // here lets Whop link this external-site visitor to a later hosted or
     // embedded Whop checkout without a Datalyr visitor_id in checkout metadata.
     if (this.pixels.whop?.enabled && this.pixels.whop.company_id && this.initAllowed('whop', only)) {
-      this.initializeWhopPixel(this.pixels.whop);
+      // browser_bot_drop: the Whop pixel counts a visit on load; not for a dropped bot.
+      if (!this.isDroppedBot()) this.initializeWhopPixel(this.pixels.whop);
     }
 
     // AppLovin lives in the lazily loaded destination pixels module and decides
@@ -1088,6 +1086,11 @@ export class ContainerManager {
     });
   }
 
+  /** browser_bot_drop: this visitor's events are dropped (never throws; false when unset). */
+  private isDroppedBot(): boolean {
+    try { return this.droppedBot?.() === true; } catch { return false; }
+  }
+
   /** browser_send_log hook; never throws. */
   private countSend(destination: string, kind: SendLogKind, n = 1): void {
     try { this.onSendLog?.(destination, kind, n); } catch { /* counting only */ }
@@ -1115,6 +1118,8 @@ export class ContainerManager {
     const existing = this.destinationLoads.get(platform);
     if (existing) return existing;
     if (!this.destinationAllowed()) return Promise.resolve('retry');
+    // browser_bot_drop: these pixels count a page view on load; not for a dropped bot.
+    if (this.isDroppedBot()) return Promise.resolve('blocked');
     const decision = (async (): Promise<PixelLoadStatus> => {
       const module = await this.destinationPixels.get();
       if (!module) return 'blocked';
@@ -1400,7 +1405,9 @@ export class ContainerManager {
       (window as any).gtag = gtag;
       gtag('js', new Date());
       gtag('config', config.tag_id, {
-        allow_enhanced_conversions: config.enhanced_conversions !== false
+        allow_enhanced_conversions: config.enhanced_conversions !== false,
+        // browser_bot_drop: no automatic page_view for a dropped bot (key absent otherwise).
+        ...(this.isDroppedBot() ? { send_page_view: false } : {}),
       });
       
       this.log('Google Tag initialized:', config.tag_id);
@@ -1446,7 +1453,8 @@ export class ContainerManager {
       
       // Initialize pixel
       (window as any).ttq.load(config.pixel_id);
-      (window as any).ttq.page();
+      // browser_bot_drop: no TikTok page view for a dropped bot.
+      if (!this.isDroppedBot()) (window as any).ttq.page();
       
       this.log('TikTok Pixel initialized:', config.pixel_id);
     } catch (error) {
@@ -1479,6 +1487,8 @@ export class ContainerManager {
       only?: string[];
     } = {}): Promise<string[]> {
     if (!this.forwardingAllowed() || eventName.startsWith('$')) return [];
+    // browser_bot_drop: no pixel event (PageView included) for a dropped bot.
+    if (this.isDroppedBot()) return [];
     // Snapshot before awaiting: caller mutations must not change the queued event.
     const sanitizedEventName = this.sanitizeEventName(eventName);
     const sanitizedProperties = this.sanitizeProperties(properties);

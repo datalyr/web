@@ -1016,6 +1016,25 @@ export class EventQueue {
     this.batchExtra = provider;
   }
 
+  /**
+   * browser_send_log at a terminal unload: when no batch carried the armed log
+   * (the queue was empty), beacon a body with no events and only the extra keys,
+   * through the same endpoint. Ingest must treat an event-less batch as a no-op
+   * (server draft). Not while disabled or inside a 429 window. Never throws.
+   */
+  beaconExtraOnly(): boolean {
+    try {
+      if (!this.enabled || !this.batchExtra || Date.now() < this.rateLimitedUntil) return false;
+      if (typeof navigator === 'undefined' || !navigator.sendBeacon) return false;
+      const extra = this.takeBatchExtra();
+      if (!extra.send_log) return false;
+      const body = { events: [], batchId: generateUUID(), timestamp: new Date().toISOString(), ...extra };
+      return navigator.sendBeacon(this.config.endpoint, new Blob([JSON.stringify(body)], { type: 'application/json' }));
+    } catch {
+      return false;
+    }
+  }
+
   private takeBatchExtra(): { send_log?: object } {
     if (!this.batchExtra) return {};
     try {

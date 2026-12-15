@@ -770,6 +770,8 @@ class Datalyr {
       canForward: () => this.shouldTrack(false) && this.consentAllowsMarketing(false) && this.config.privacyMode !== 'strict',
       // browser_send_log: per-destination counts (no-op while the switch is off).
       onSendLog: (destination, kind, n) => this.sendLog?.count(destination, kind, n),
+      // browser_bot_drop: pixels load but send no page view or event for a dropped bot.
+      droppedBot: () => this.botDrop && isAutomatedBrowser(),
       // consent_tools: each destination's rule (consent_rules) against the effective consent. Off = always met.
       // A supported banner on the page that has not answered yet: marketing is
       // not met until it answers (bounded by the poll cap). Includes custom scripts.
@@ -3255,7 +3257,7 @@ class Datalyr {
     // non-terminal path (response-checked fetch drain that never erases the backlog).
     // The Shopify cart report goes first so the flush carries it (leaving for
     // checkout is when a widget-created cart is last seen).
-    this.unloadHandler = () => { this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.sendLog?.arm(); this.queue.forceFlush(true); };
+    this.unloadHandler = () => { this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.sendLog?.arm(); this.queue.forceFlush(true); if (this.sendLog) this.queue.beaconExtraOnly(); };
     this.visibilityHandler = () => {
       if (document.visibilityState === 'hidden') {
         this.sendPendingShopifyView();

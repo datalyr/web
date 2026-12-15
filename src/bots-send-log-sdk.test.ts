@@ -122,7 +122,7 @@ describe('bot drop, Meta watch and send log', () => {
     // Another tool on the page.
     (window as any).fbq('track', 'Lead');
     (window as any).fbq('trackCustom', 'QuizDone');
-    expect(instance.getMetaPixelWatch()).toEqual({ Lead: 1, QuizDone: 1 });
+    expect(instance.getMetaPixelWatch()).toEqual({ Lead: 1, custom: 1 });
     // Our own PageView went through the wrapped fbq and was not counted.
     expect(fbq.mock.calls.filter((c) => c[0] === 'trackSingle' && c[2] === 'PageView')).toHaveLength(1);
 
@@ -133,7 +133,7 @@ describe('bot drop, Meta watch and send log', () => {
     expect(log.v).toBe(1);
     expect(log.destinations.meta).toEqual({ sent: 1 });
     expect(log.destinations.datalyr.sent).toBeGreaterThanOrEqual(1);
-    expect(log.meta_other).toEqual({ Lead: 1, QuizDone: 1 });
+    expect(log.meta_other).toEqual({ Lead: 1, custom: 1 });
     expect(JSON.stringify(log)).not.toMatch(/http|ws-send-log/);
     expect(bodies[0].events).toEqual([]); // not an event
     expect(bodies[1].send_log).toBeUndefined(); // once per page
