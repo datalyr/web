@@ -1,6 +1,6 @@
 /**
  * Early-call queue: calls queued on the README inline stub before the script
- * loaded are replayed after init(), consent first, then identify, then the rest.
+ * loaded are replayed after init(), consent first, then the rest in call order.
  * No stub = exactly the old behaviour.
  */
 import { MAX_EARLY_CALLS, isEarlyCallStub, orderEarlyCalls, readEarlyCalls } from './early-queue';
@@ -87,7 +87,7 @@ describe('with the stub', () => {
     expect(typeof sdk.datalyr.getWorkspaceId).toBe('function');
   });
 
-  it('replays consent first, then identify, then the rest in call order', async () => {
+  it('replays consent first, then every other call in its original order', async () => {
     const stub = installStub();
     stub.track('first_click', { a: 1 });
     stub.identify('user_1', { plan: 'pro' });
@@ -113,8 +113,8 @@ describe('with the stub', () => {
     expect(order.filter((o) => o !== 'track:$identify' && o !== 'track:pageview')).toEqual([
       'setConsent:',
       'optIn:',
-      'identify:user_1',
       'track:first_click',
+      'identify:user_1',
       'page:',
       'track:second_click',
     ]);
@@ -152,7 +152,7 @@ describe('with the stub', () => {
     window.history.replaceState({}, '', '/');
   });
 
-  it('reset keeps its order with identify (logout then login)', () => {
+  it('identify and reset keep their place among the other calls (logout then login)', () => {
     const stub = installStub();
     stub.identify('user_a');
     stub.track('between');
@@ -167,7 +167,7 @@ describe('with the stub', () => {
       });
     }
     instance.init(CONFIG);
-    expect(order).toEqual(['identify:user_a', 'reset:', 'identify:user_b', 'track:between']);
+    expect(order).toEqual(['identify:user_a', 'track:between', 'reset:', 'identify:user_b']);
   });
 
   it('calls not yet replayed move to the fresh instance when the bootstrap replaces a failed one', () => {

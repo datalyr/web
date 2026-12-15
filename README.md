@@ -72,7 +72,7 @@ The script tag loads with `defer`, so code that runs earlier finds no `window.da
 </script>
 ```
 
-When the SDK starts it takes the queued calls and makes them after `init()`: consent calls (`setConsent`, `optOut`, `optIn`) first, then `identify`, then the rest in the order they were made. At most 100 calls are kept. Only the methods listed in the stub are queued; getters such as `getVisitorId()` are not available until the script has loaded. Without the script tag's `data-workspace-id`, the first queued `init()` is used.
+When the SDK starts it takes the queued calls and makes them after `init()`: consent calls (`setConsent`, `optOut`, `optIn`) first, then every other call in the order it was made (`identify` and `reset` are not moved ahead). At most 100 calls are kept. Only the methods listed in the stub are queued; getters such as `getVisitorId()` are not available until the script has loaded. Without the script tag's `data-workspace-id`, the first queued `init()` is used.
 
 ## Check it works
 

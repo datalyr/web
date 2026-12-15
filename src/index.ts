@@ -350,8 +350,8 @@ class Datalyr {
     this.initialized = true;
     this.log('SDK initialized');
 
-    // Early-call queue: the rest of the queued calls (opt-out / opt-in, then
-    // identify, then everything else). Runs before the first await of
+    // Early-call queue: the rest of the queued calls (opt-out / opt-in, then every
+    // other call in the order it was made). Runs before the first await of
     // initializeAsync resolves, so a queued opt-out still stops the first page view.
     this.replayEarlyCalls();
   }

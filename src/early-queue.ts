@@ -9,8 +9,8 @@
  *
  * When the SDK starts and finds that stub, it creates the real instance in its
  * place, takes the queued calls (at most MAX_EARLY_CALLS) and replays them once
- * init() has run: consent calls first, then identify, then everything else in
- * the order they were made (reset stays in order with identify). Unknown methods are dropped. Nothing here throws.
+ * init() has run: consent calls first, then every other call in the order the
+ * page made it (identify and reset are not moved). Unknown methods are dropped. Nothing here throws.
  *
  * No stub on the page = nothing in this file runs (the SDK behaves exactly as
  * before).
@@ -85,21 +85,20 @@ export function readEarlyCalls(stub: EarlyCallStub): EarlyCall[] {
 }
 
 /**
- * Replay order: consent calls first, then identify, then the rest; each group
- * keeps the order the page made the calls in. `init` entries are left out.
+ * Replay order: consent calls first, then every other call in the order the
+ * page made it. `init` entries are left out.
  */
 export function orderEarlyCalls(calls: EarlyCall[]): EarlyCall[] {
   const consent: EarlyCall[] = [];
-  const identify: EarlyCall[] = [];
   const rest: EarlyCall[] = [];
   for (const call of calls) {
     if (call.method === 'init' || !REPLAYABLE_METHODS.has(call.method)) continue;
     if (CONSENT_METHODS.has(call.method)) consent.push(call);
-    // reset sits with identify so a logout/login pair keeps its order.
-    else if (call.method === 'identify' || call.method === 'reset') identify.push(call);
+    // Everything else exactly in the order the page made it: identify and reset
+    // are not moved ahead of tracks, so a track made before identify stays anonymous.
     else rest.push(call);
   }
-  return [...consent, ...identify, ...rest];
+  return [...consent, ...rest];
 }
 
 /** Calls one queued method on the instance; never throws. */

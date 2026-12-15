@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Early-call queue: a page can paste a small inline stub (README, "Calls before the script loads") so calls made before the script has loaded are kept. The SDK replays them after `init()`: consent calls first, then `identify`, then the rest in order; at most 100; unknown methods are dropped. Without the stub nothing changes.
+- Early-call queue: a page can paste a small inline stub (README, "Calls before the script loads") so calls made before the script has loaded are kept. The SDK replays them after `init()`: consent calls first, then every other call in the order it was made; at most 100; unknown methods are dropped. Without the stub nothing changes.
 
 ## 1.10.0
 
