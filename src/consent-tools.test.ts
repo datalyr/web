@@ -354,7 +354,7 @@ describe('waitingBanners', () => {
   });
 });
 
-describe('pending (event marker): each tool's own "consent required, not given" signal', () => {
+describe('pending (event marker): each tool own "consent required, not given" signal', () => {
   const { oneTrust: ot, cookiebot: cb, usercentrics: uc, cookieYes: cy, didomi: dd, pendingBanners, watchConsentTools: watch, CONSENT_POLL_CAP_MS: CAP } = require('./consent-tools');
   afterEach(() => {
     for (const key of ['OneTrust', 'OptanonActiveGroups', 'Cookiebot', 'UC_UI', 'getCkyConsent', 'Didomi']) delete (window as any)[key];
