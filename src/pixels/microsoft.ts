@@ -100,7 +100,9 @@ const SNIPPET_URL = /bat\.bing\.com\/bat\.js/;
  * sites to place before the tag. Not another install: the Container adopts it.
  */
 export function microsoftConsentOnlyQueue(q: unknown): q is unknown[] {
-  if (!Array.isArray(q) || (q as any).__datalyr || q.length % 3 !== 0) return false;
+  // Non-empty: `window.uetq = window.uetq || []` is the first line of every
+  // other UET install, so an empty array is another install.
+  if (!Array.isArray(q) || (q as any).__datalyr || q.length === 0 || q.length % 3 !== 0) return false;
   for (let i = 0; i < q.length; i += 3) if (q[i] !== 'consent') return false;
   return true;
 }
