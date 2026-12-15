@@ -74,6 +74,10 @@ The script tag loads with `defer`, so code that runs earlier finds no `window.da
 
 When the SDK starts it takes the queued calls and makes them after `init()`: consent calls (`setConsent`, `optOut`, `optIn`) first, then every other call in the order it was made (`identify` and `reset` are not moved ahead). At most 100 calls are kept. Only the methods listed in the stub are queued; getters such as `getVisitorId()` are not available until the script has loaded. Without the script tag's `data-workspace-id`, the first queued `init()` is used.
 
+### Consent banners
+
+When `consent_tools` is turned on for your workspace, the SDK reads the visitor's choice from OneTrust, Cookiebot, Usercentrics, CookieYes, Didomi or Google consent mode on the page and follows it like a `setConsent()` call: no analytics consent, no events; no marketing consent, no ad pixels. Order, per purpose: your own `setConsent()` call first, then Shopify's Customer Privacy, then the banner; with none of these, tracking is allowed. The banner's answer is kept in memory only. An ad pixel that is not allowed yet is not loaded and its events wait (up to 25 per destination, 30 minutes) until the visitor accepts.
+
 ## Check it works
 
 1. Open your site in a private window.

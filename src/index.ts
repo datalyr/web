@@ -24,7 +24,8 @@ import {
   replayEarlyCall,
   type EarlyCall,
 } from './early-queue';
-import { extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { consentToolsRemembered, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { consentRuleMet, effectivePurpose, parseConsentRules, watchConsentTools, type ConsentPurposes, type ConsentRule } from './consent-tools';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
@@ -166,6 +167,12 @@ class Datalyr {
   private earlyCalls: EarlyCall[] | null = null;
   // extra_link_signals (remote switch): more click ids and platform cookies.
   private extraLinkSignals = false;
+  // consent_tools (remote switch): consent read from the page's consent banner
+  // (consent-tools.ts), held in memory only, below setConsent() and Shopify.
+  private consentTools = false;
+  private consentRules: Record<string, ConsentRule> = {};
+  private detectedConsent: ConsentPurposes = {};
+  private consentWatch: { stop: () => void } | null = null;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured (Issue #14)
@@ -292,6 +299,9 @@ class Datalyr {
     // extra_link_signals remembered from a recent config (fast-pageview.ts store, 12 h),
     // so the landing capture below already sees it; the arriving config then decides.
     this.extraLinkSignals = extraLinkSignalsRemembered(this.config.workspaceId);
+    // consent_tools remembered from a recent config (same store): read the banner
+    // before the queue gate below and before any first page view.
+    if (consentToolsRemembered(this.config.workspaceId)) this.setConsentTools(true, undefined);
     this.attribution = new AttributionManager({
       attributionWindow: this.config.attributionWindow,
       trackedParams: this.config.trackedParams,
@@ -644,7 +654,7 @@ class Datalyr {
   /** startContainer() would start a container now (it has not started on this page). */
   private containerAboutToStart(): boolean {
     return !this.containerStarted && this.containerGateReached && this.config.enableContainer !== false
-      && this.config.privacyMode !== 'strict' && this.consentAllowsMarketing();
+      && this.config.privacyMode !== 'strict' && this.consentAllowsMarketing(false);
   }
 
   /**
@@ -735,7 +745,9 @@ class Datalyr {
   private startContainer(): Promise<void> | undefined {
     if (this.containerStarted) return this.containerReady;
     if (this.config.enableContainer === false || this.config.privacyMode === 'strict') return undefined;
-    if (!this.shouldTrack() || !this.consentAllowsMarketing()) return undefined;
+    // Base gates only: with consent_tools on, a detected banner answer gates each
+    // destination inside the container (held until granted), not the container.
+    if (!this.shouldTrack(false) || !this.consentAllowsMarketing(false)) return undefined;
     this.containerStarted = true;
     this.container = new ContainerManager({
       workspaceId: this.config.workspaceId,
@@ -743,7 +755,10 @@ class Datalyr {
       debug: this.config.debug,
       platform: this.config.platform,
       sdkVersion: SDK_VERSION,
-      canForward: () => this.shouldTrack() && this.consentAllowsMarketing() && this.config.privacyMode !== 'strict',
+      canForward: () => this.shouldTrack(false) && this.consentAllowsMarketing(false) && this.config.privacyMode !== 'strict',
+      // consent_tools: each destination's rule (consent_rules) against the effective consent. Off = always met.
+      destinationGate: (destination: string) => !this.consentTools
+        || consentRuleMet(this.consentRules[destination], this.effectiveConsent()),
       // Fold the dashboard config in the moment the container reads it, BEFORE
       // any pixel loads: canForward above then already sees a dashboard
       // privacyMode 'strict' / respectDoNotTrack / respectGlobalPrivacyControl.
@@ -753,6 +768,7 @@ class Datalyr {
         applyRemoteConfig(this.config, remote, this.explicitConfigKeys);
         rememberFastFirstPageView(this.config.workspaceId, remote);
         this.extraLinkSignals = remote?.extra_link_signals === true;
+        this.setConsentTools(remote?.consent_tools === true, remote?.consent_rules);
         // Switch on now but not at the landing capture: add the landing URL's ids to this visit.
         if (this.extraLinkSignals && this.shouldTrack()) this.attribution?.applyLateExtraLinkSignals();
         if (this.config.privacyMode === 'strict') this.config.autoIdentify = false;
@@ -1619,7 +1635,7 @@ class Datalyr {
     // prevent them from being initialized on the next page load. NOTE: an
     // already-injected pixel global (fbq/gtag/ttq) keeps running in the page — we
     // can't fully unload a third-party script mid-session; full removal is on reload.
-    if (!this.consentAllowsMarketing() && this.container) {
+    if (!this.consentAllowsMarketing(false) && this.container) {
       this.container.cleanupAllIframes();
       this.container = undefined;
     }
@@ -1630,6 +1646,9 @@ class Datalyr {
       this.disposeMarketingLinkDecorators();
       this.attribution?.forgetSeenTwclid();
     }
+
+    // consent_tools: an explicit answer may meet a held destination's rule.
+    if (this.consentTools) void this.container?.releaseHeldDestinations();
 
     this.log('Consent updated:', consent);
   }
@@ -2349,6 +2368,15 @@ class Datalyr {
     const shopifyMarketing = this.shopifyMarketingConsent();
     if (typeof shopifyAnalytics === 'boolean') consentSnapshot.analytics = shopifyAnalytics;
     if (typeof shopifyMarketing === 'boolean') consentSnapshot.marketing = shopifyMarketing;
+    // consent_tools: a detected banner answer fills only what nobody above answered.
+    if (this.consentTools) {
+      for (const key of ['analytics', 'marketing'] as const) {
+        if (typeof consentSnapshot[key] !== 'boolean' && typeof this.detectedConsent[key] === 'boolean'
+          && !(key === 'marketing' && consentSnapshot.sale === false)) {
+          consentSnapshot[key] = this.detectedConsent[key] as boolean;
+        }
+      }
+    }
     if (Object.keys(consentSnapshot).length > 0) eventData.consent = consentSnapshot;
 
     // Create payload using snake_case only (matches backend API and production script)
@@ -2403,7 +2431,7 @@ class Datalyr {
   /**
    * Check if we should track
    */
-  private shouldTrack(): boolean {
+  private shouldTrack(includeDetected = true): boolean {
     // Check opt-out
     if (this.optedOut) {
       return false;
@@ -2420,6 +2448,12 @@ class Datalyr {
     // script loaded off-Shopify) → fall through. A detected Shopify storefront
     // fails closed while the asynchronous Customer Privacy API is unresolved.
     if (this.shopifyAnalyticsConsent() === false) {
+      return false;
+    }
+
+    // consent_tools: the page's consent banner, when neither setConsent() nor
+    // Shopify answered for analytics. Off = never.
+    if (includeDetected && this.detectedDenies('analytics')) {
       return false;
     }
 
@@ -2441,7 +2475,7 @@ class Datalyr {
    * (CCPA "do not sell") consent via setConsent() blocks loading the Meta/Google/TikTok
    * pixels (which share data). No consent set = allowed (default).
    */
-  private consentAllowsMarketing(): boolean {
+  private consentAllowsMarketing(includeDetected = true): boolean {
     // Shopify Customer Privacy (9.A.1): a declined native banner blocks marketing use
     // (pixel loads, click-id/email forwarding) even with no setConsent() call.
     // null = no signal → defer to the setConsent-based policy below, unchanged.
@@ -2453,7 +2487,114 @@ class Datalyr {
     if (this.shopifyMarketingConsent() === false) {
       return false;
     }
+    // consent_tools: the page's consent banner, below setConsent() and Shopify. Off = never.
+    if (includeDetected && this.detectedDenies('marketing')) {
+      return false;
+    }
     return !this.consent || (this.consent.marketing !== false && this.consent.sale !== false);
+  }
+
+  /**
+   * consent_tools precedence, per purpose: an explicit setConsent() answer from
+   * the site > Shopify Customer Privacy > a detected consent tool > default
+   * (no answer = allowed). True only when the detected tool is what decides and
+   * it says no. Off = always false.
+   */
+  private detectedDenies(key: 'analytics' | 'marketing'): boolean {
+    if (!this.consentTools || this.detectedConsent[key] !== false) return false;
+    if (this.consent) {
+      if (typeof this.consent[key] === 'boolean') return false;
+      if (key === 'marketing' && this.consent.sale === false) return false;
+    }
+    const shopify = key === 'analytics' ? this.shopifyAnalyticsConsent() : this.shopifyMarketingConsent();
+    return typeof shopify !== 'boolean';
+  }
+
+  /** consent_tools: each purpose by the precedence above (undefined = nobody answered). */
+  private effectiveConsent(): ConsentPurposes {
+    const detected = this.consentTools ? this.detectedConsent : {};
+    return {
+      analytics: effectivePurpose(this.consent, this.shopifyAnalyticsConsent(), detected, 'analytics'),
+      marketing: effectivePurpose(this.consent, this.shopifyMarketingConsent(), detected, 'marketing'),
+    };
+  }
+
+  /**
+   * Turn consent_tools on or off (config arrival, or remembered at init). On:
+   * watch the page's banners; the first read is applied without side effects
+   * (it is part of starting), later changes go through onDetectedConsentChanged.
+   */
+  private setConsentTools(on: boolean, rules: unknown): void {
+    try {
+      this.consentRules = on ? parseConsentRules(rules) : {};
+      if (on === this.consentTools) return;
+      this.consentTools = on;
+      if (on) {
+        let starting = true;
+        this.consentWatch = watchConsentTools((consent) => {
+          this.detectedConsent = consent;
+          if (!starting) this.onDetectedConsentChanged();
+        });
+        starting = false;
+        if (this.initialized && this.queue && !this.shouldTrack()) this.queue.setEnabled(false);
+      } else {
+        this.consentWatch?.stop();
+        this.consentWatch = null;
+        const had = Object.keys(this.detectedConsent).length > 0;
+        this.detectedConsent = {};
+        if (had) this.onDetectedConsentChanged();
+      }
+    } catch (error) {
+      this.log('Consent tools skipped:', error);
+    }
+  }
+
+  /**
+   * The detected consent changed (banner answer, or the switch turned off).
+   * Same steps as a Shopify consent change: grant starts what was held (queue,
+   * landing page view, container, auto-identify, held destinations); a denial
+   * stops and clears the queue, email capture and link decoration. The
+   * container itself is not torn down: its destinations are held per rule.
+   */
+  private onDetectedConsentChanged(): void {
+    if (!this.initialized) return;
+    try {
+      const allowed = this.shouldTrack();
+      this.queue.setEnabled(allowed);
+      if (allowed) this.identity.enablePersistence();
+      this.session.refreshStoredRecord();
+      if (allowed && this.initialPageViewReady) this.startLateTrackedFeatures();
+      this.syncInAppHandoff();
+      this.syncReplay();
+      if (allowed) {
+        const containerReady = this.containerGateReached ? this.startContainer() : undefined;
+        if (containerReady) {
+          void containerReady.then(() => {
+            this.startLateTrackedFeatures();
+            this.trackInitialPageViewOnce();
+          });
+        } else {
+          this.trackInitialPageViewOnce();
+        }
+      } else {
+        this.queue.clear();
+        this.queue.clearOffline();
+      }
+      const marketing = this.consentAllowsMarketing();
+      if ((!allowed || !marketing) && this.autoIdentify) {
+        this.autoIdentify.destroy();
+        this.autoIdentify = undefined;
+        this.autoIdentifyStopped = true;
+      }
+      if (!marketing) {
+        this.disposeMarketingLinkDecorators();
+        this.attribution?.forgetSeenTwclid();
+      }
+      void this.container?.releaseHeldDestinations();
+      this.log('Detected consent changed:', this.detectedConsent);
+    } catch (error) {
+      this.log('Detected consent change failed:', error);
+    }
   }
 
   /**
@@ -2791,7 +2932,7 @@ class Datalyr {
 
     // Same caveat as setConsent(): an already-injected pixel global (fbq/gtag/ttq)
     // keeps running in the page; full removal is on reload.
-    if (!this.consentAllowsMarketing() && this.container) {
+    if (!this.consentAllowsMarketing(false) && this.container) {
       this.container.cleanupAllIframes();
       this.container = undefined;
     }
@@ -2810,6 +2951,7 @@ class Datalyr {
     }
 
     this.maybeTrackShopifyProductView();
+    if (this.consentTools) void this.container?.releaseHeldDestinations();
 
     this.log('Shopify consent collected — analytics allowed:', allowed, '— marketing blocked:', marketingBlocked);
   }
@@ -2851,6 +2993,8 @@ class Datalyr {
         && policy?.respectDoNotTrack !== false) return;
       if (isGlobalPrivacyControlEnabled() && !this.explicitConfigKeys.has('respectGlobalPrivacyControl')) return;
       if (!this.shouldTrack()) return;
+      // consent_tools: no early page view until someone (site, Shopify or the banner) answered for analytics.
+      if (this.consentTools && this.effectiveConsent().analytics === undefined) return;
       this.captureLandingAttribution();
       this.initialPageViewSent = true;
       this.page();
@@ -3259,6 +3403,11 @@ class Datalyr {
     this.errors = [];
     this.earlyCalls = null;
     this.extraLinkSignals = false;
+    this.consentWatch?.stop();
+    this.consentWatch = null;
+    this.consentTools = false;
+    this.consentRules = {};
+    this.detectedConsent = {};
     this.initialized = false;
 
     this.log('SDK destroyed');
