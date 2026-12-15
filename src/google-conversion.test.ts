@@ -121,6 +121,23 @@ describe('Container Google tag', () => {
     expect((window as any).gtag.mock.calls.filter((call: unknown[]) => call[1] === 'conversion')).toEqual([]);
   });
 
+  test('init: the dataLayer gets Arguments objects, as gtag.js requires (not Arrays)', () => {
+    (window as any).dataLayer = [];
+    const m = new ContainerManager({ workspaceId: 'workspace' });
+    (m as any).initializeGoogleTag({ ...google, conversions: { events: { purchase: SEND_TO } } });
+    (window as any).gtag('event', 'conversion', { send_to: SEND_TO, transaction_id: 'O-1' });
+    const entries: unknown[] = (window as any).dataLayer;
+    expect(entries.length).toBe(4); // js, config, config AW, conversion
+    for (const entry of entries) {
+      expect(Array.isArray(entry)).toBe(false);
+      expect(Object.prototype.toString.call(entry)).toBe('[object Arguments]');
+    }
+    expect(Array.from(entries[3] as ArrayLike<unknown>)).toEqual(['event', 'conversion', { send_to: SEND_TO, transaction_id: 'O-1' }]);
+    m.cleanupAllIframes();
+    document.head.querySelectorAll('script[src*="googletagmanager"]').forEach((node) => node.remove());
+    delete (window as any).dataLayer;
+  });
+
   test('init: one extra gtag config per Ads account, only with conversions', () => {
     const run = (config: any) => {
       const calls: unknown[][] = [];

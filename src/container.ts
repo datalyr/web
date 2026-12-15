@@ -1257,8 +1257,12 @@ export class ContainerManager {
       
       // Initialize gtag
       (window as any).dataLayer = (window as any).dataLayer || [];
-      function gtag(...args: any[]) {
-        (window as any).dataLayer.push(args);
+      // gtag.js processes only `arguments` objects on the dataLayer (a plain
+      // Array is ignored), so push `arguments` exactly as Google's snippet does.
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      function gtag(..._args: any[]) {
+        // eslint-disable-next-line prefer-rest-params
+        (window as any).dataLayer.push(arguments);
       }
       (window as any).gtag = gtag;
       gtag('js', new Date());
