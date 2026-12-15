@@ -2562,6 +2562,9 @@ class Datalyr {
         this.consentWatch = watchConsentTools((consent) => {
           this.detectedConsent = consent;
           if (!starting) this.onDetectedConsentChanged();
+        }, {
+          // 30 minutes with a banner still unanswered: drop what was held; destinations stay held.
+          onCapWhileWaiting: () => this.container?.dropHeldEvents(),
         });
         starting = false;
         if (this.initialized && this.queue && !this.shouldTrack()) {

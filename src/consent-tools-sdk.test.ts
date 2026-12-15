@@ -67,7 +67,7 @@ describe('consent_tools in the SDK', () => {
     instance?.destroy();
     instance = undefined;
     global.fetch = originalFetch;
-    for (const key of ['fbq', '_fbq', 'datalyr', 'OptanonActiveGroups']) delete (window as any)[key];
+    for (const key of ['fbq', '_fbq', 'datalyr', 'OptanonActiveGroups', 'OneTrust']) delete (window as any)[key];
     document.head.innerHTML = '';
     localStorage.clear();
     jest.restoreAllMocks();
@@ -163,6 +163,36 @@ describe('consent_tools in the SDK', () => {
     await settle();
     expect(inits(fbq)).toHaveLength(1);
     expect(pageViews(fbq)).toHaveLength(1);
+  });
+
+  test('banner unanswered past the 30-minute cap: held events dropped, Meta stays unloaded; its later answer loads it', async () => {
+    delete (window as any).OptanonActiveGroups;
+    const stub = document.createElement('script');
+    stub.src = 'https://cdn.cookielaw.org/scripttemplates/otSDKStub.js';
+    document.head.appendChild(stub);
+    await start({ consent_tools: true });
+    expect(instance.container.heldDestinations().events.meta).toBe(1);
+    // What the watcher does at the cap while the banner is still unanswered.
+    instance.container.dropHeldEvents();
+    await instance.container.releaseHeldDestinations();
+    expect(instance.container.heldDestinations().events).toEqual({});
+    expect(inits(fbq)).toHaveLength(0);
+    (window as any).OptanonActiveGroups = ',C0001,C0002,C0004,';
+    window.dispatchEvent(new Event('OneTrustGroupsUpdated'));
+    await settle();
+    expect(inits(fbq)).toHaveLength(1);
+    expect(pageViews(fbq)).toHaveLength(0); // the dropped page view is not replayed
+  });
+
+  test('a banner global that appears later (e.g. injected by GTM) holds the pixel loads after it', async () => {
+    delete (window as any).OptanonActiveGroups;
+    const enqueue = await start({ consent_tools: true });
+    expect(sentPageViews(enqueue)).toHaveLength(1);
+    (window as any).OneTrust = {}; // banner arrives, no answer yet
+    instance.track('signup');
+    await settle();
+    expect(instance.container.heldDestinations().events.meta).toBe(1);
+    delete (window as any).OneTrust;
   });
 
   test('no supported banner on the page: Meta loads as today (no wait)', async () => {

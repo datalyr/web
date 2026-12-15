@@ -28,8 +28,12 @@
  * the fallback).
  *
  * A supported banner that is on the page but has not answered yet is reported
- * by `waiting()`; the SDK then holds marketing destinations until it answers
- * (bounded by the poll cap).
+ * by `waiting()`; the SDK then holds marketing destinations until it answers.
+ * At the poll cap the held events are dropped (`onCapWhileWaiting`) but the
+ * destinations stay unloaded until the banner answers (its own change signal is
+ * still subscribed). Residual window: a pixel that loaded before a banner's
+ * script or global appeared on the page stays loaded; only later loads and
+ * events wait.
  *
  * Precedence in the SDK (index.ts), per purpose: an explicit `setConsent()` call
  * from the site > Shopify Customer Privacy > a detected tool > default (allowed).
@@ -311,7 +315,11 @@ export const CONSENT_POLL_CAP_MS = 30 * 60 * 1000;
  */
 export function watchConsentTools(
   onChange: (consent: DetectedConsent) => void,
-  options: { banners?: ConsentDetector[]; google?: ConsentDetector; now?: () => number } = {},
+  options: {
+    banners?: ConsentDetector[]; google?: ConsentDetector; now?: () => number;
+    /** The poll cap passed while a banner was still on the page without an answer. */
+    onCapWhileWaiting?: () => void;
+  } = {},
 ): { current: () => DetectedConsent; waiting: () => boolean; stop: () => void } {
   const banners = options.banners ?? CONSENT_BANNERS;
   const google = options.google ?? googleConsentMode;
@@ -325,7 +333,9 @@ export function watchConsentTools(
   let stopped = false;
 
   // A banner on the page that has not answered: waiting, until it answers or the cap.
-  const waiting = () => !stopped && now() - started < CONSENT_POLL_CAP_MS && bannerWaiting(banners);
+  // Not bounded by the cap: a banner that never answers keeps marketing unmet
+  // (read live, so a banner injected later, e.g. by GTM, counts from then on).
+  const waiting = () => !stopped && bannerWaiting(banners);
   const onPage = (d: ConsentDetector): boolean => {
     if (readSafe(d) !== null) return true;
     try { if (d.waiting?.() === true) return true; } catch { /* not on the page */ }
@@ -351,7 +361,11 @@ export function watchConsentTools(
     if (stopped) return;
     const elapsed = now() - started;
     // At the cap: one last check (a banner still waiting stops holding), then stop.
-    if (elapsed >= CONSENT_POLL_CAP_MS) { check(); return; }
+    if (elapsed >= CONSENT_POLL_CAP_MS) {
+      check();
+      if (waiting()) { try { options.onCapWhileWaiting?.(); } catch { /* never breaks the page */ } }
+      return;
+    }
     timer = setTimeout(() => { check(); schedule(); }, elapsed < CONSENT_POLL_FAST_FOR_MS ? CONSENT_POLL_FAST_MS : CONSENT_POLL_SLOW_MS);
   };
 

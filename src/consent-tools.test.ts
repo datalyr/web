@@ -263,21 +263,37 @@ describe('watchConsentTools', () => {
     expect(watch.waiting()).toBe(false);
     answer = null;
     clock = CONSENT_POLL_CAP_MS + 1;
-    expect(watch.waiting()).toBe(false); // bounded by the cap
+    expect(watch.waiting()).toBe(true); // not bounded by the cap: still unanswered
     present = false;
+    expect(watch.waiting()).toBe(false);
     watch.stop();
   });
-  test('the cap ends a wait with one last change report (held destinations are then released)', () => {
+  test('the cap with a banner still unanswered: onCapWhileWaiting once, still waiting', () => {
     jest.useFakeTimers();
     let clock = 0;
     const detector: ConsentDetector = { name: 'fake', read: () => null, waiting: () => true };
-    const onChange = jest.fn();
-    const watch = watchConsentTools(onChange, { banners: [detector], google: { name: 'g', read: () => null }, now: () => clock });
-    const calls = onChange.mock.calls.length;
+    const onCap = jest.fn();
+    const watch = watchConsentTools(jest.fn(), { banners: [detector], google: { name: 'g', read: () => null }, now: () => clock, onCapWhileWaiting: onCap });
+    jest.advanceTimersByTime(1000);
+    expect(onCap).not.toHaveBeenCalled();
     clock = CONSENT_POLL_CAP_MS + 1;
     jest.advanceTimersByTime(5000);
-    expect(onChange.mock.calls.length).toBe(calls + 1);
-    expect(watch.waiting()).toBe(false);
+    expect(onCap).toHaveBeenCalledTimes(1);
+    expect(watch.waiting()).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    watch.stop();
+  });
+  test('the cap after the banner answered: no onCapWhileWaiting', () => {
+    jest.useFakeTimers();
+    let clock = 0;
+    let answer: any = null;
+    const detector: ConsentDetector = { name: 'fake', read: () => answer, waiting: () => answer === null };
+    const onCap = jest.fn();
+    const watch = watchConsentTools(jest.fn(), { banners: [detector], google: { name: 'g', read: () => null }, now: () => clock, onCapWhileWaiting: onCap });
+    answer = { marketing: true };
+    clock = CONSENT_POLL_CAP_MS + 1;
+    jest.advanceTimersByTime(5000);
+    expect(onCap).not.toHaveBeenCalled();
     watch.stop();
   });
   test('Google consent mode: a dataLayer update is seen without waiting for the poll', () => {
