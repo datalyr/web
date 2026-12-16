@@ -1015,7 +1015,7 @@ export class ContainerManager {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
     // The Reddit Pixel (p18): same module, same gates; its own PageVisit only when ingest says 'auto'.
-    if (this.pixels.reddit?.enabled === true && this.pixels.reddit.pixel_id) {
+    if (this.pixels.reddit?.enabled === true && this.pixels.reddit.pixel_id && this.initAllowed('reddit', only)) {
       this.startDestinationPixel('reddit', this.pixels.reddit);
     }
   }
