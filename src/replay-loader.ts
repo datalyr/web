@@ -21,6 +21,7 @@
  * both are allowed: heatmap rows are derived server-side from the recording.
  */
 import type { HeatmapsRemoteConfig, ReplayPrivacyConfig, ReplayRemoteConfig } from './types';
+import { appendScriptWithFallback, moduleBase } from './first-party';
 
 /** Privacy with every field resolved (see ReplayPrivacyConfig). */
 export interface ReplayPrivacy {
@@ -198,9 +199,9 @@ export function replayMode(g: ReplayGateInputs): ReplayMode | null {
 }
 
 /** Versioned, immutable module URL. An odd `v` falls back to the SDK's own version. */
-export function replayModuleUrl(v: unknown, sdkVersion: string): string {
+export function replayModuleUrl(v: unknown, sdkVersion: string, base: string = REPLAY_MODULE_BASE): string {
   const version = typeof v === 'string' && /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/i.test(v) ? v : sdkVersion;
-  return `${REPLAY_MODULE_BASE}/dl.replay.${version}.js`;
+  return `${base}/dl.replay.${version}.js`;
 }
 
 const PRODUCT_ID_KEYS = ['product_id', 'product_ids', 'content_ids', 'variant_id', 'sku'];
@@ -258,18 +259,24 @@ export class ReplayLoader {
     if (this.injected || typeof document === 'undefined') return;
     this.injected = true; // once per page, even if it fails to load
     try {
-      const script = document.createElement('script');
-      script.src = replayModuleUrl(moduleVersion, this.context.sdkVersion);
-      script.async = true;
-      // No crossOrigin: track.datalyr.com sends no Access-Control-Allow-Origin, and a
-      // crossorigin script without it fails to load.
-      script.onload = () => {
-        this.recorder = this.registered();
-        if (this.wanted) this.start();
-      };
-      // Blocked (CSP, ad blocker, 404): record nothing, never retry on this page.
-      script.onerror = () => { this.recorder = null; };
-      (document.head || document.documentElement).appendChild(script);
+      // first_party_modules: from the customer's own domain when dl.js came from it,
+      // falling back once to track.datalyr.com. Off = track.datalyr.com only, as before.
+      const primary = replayModuleUrl(moduleVersion, this.context.sdkVersion, moduleBase(REPLAY_MODULE_BASE));
+      const fallback = replayModuleUrl(moduleVersion, this.context.sdkVersion);
+      appendScriptWithFallback(primary, primary === fallback ? null : fallback, (script) => {
+        script.async = true;
+        // No crossOrigin: track.datalyr.com sends no Access-Control-Allow-Origin, and a
+        // crossorigin script without it fails to load.
+      }, {
+        onload: () => {
+          this.recorder = this.registered();
+          if (this.wanted) this.start();
+        },
+        // Blocked (CSP, ad blocker, 404) after any fallback: record nothing, never retry on this page.
+        onerror: () => { this.recorder = null; },
+        // Loaded but not registered (an HTML 200 from the customer's host): track.datalyr.com once.
+        verify: () => this.registered() !== null,
+      });
     } catch {
       // best-effort: replay must never break the page or tracking
     }
