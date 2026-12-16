@@ -413,7 +413,19 @@ export interface PixelConfig {
   reddit?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
   microsoft?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
-  snapchat?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
+  /** Present only for workspaces with an active Snapchat connection while the
+   *  Snap Pixel gate (ingest SNAPCHAT_BROWSER_PIXEL_ENABLED) is on. The pixel
+   *  lives in dl.pixels.<v>.js. */
+  snapchat?: {
+    enabled: boolean;
+    pixel_id: string;
+    /** DATALYR event name → the Snap event name the server sends. */
+    events?: Record<string, string>;
+    values?: string[];
+    /** DATALYR event names whose Snap event is PURCHASE. */
+    purchases?: string[];
+    currencies?: Record<string, string>;
+  };
 }
 
 export class ContainerManager {
@@ -1007,6 +1019,10 @@ export class ContainerManager {
     if (this.pixels.linkedin?.enabled === true && this.pixels.linkedin.partner_id && this.initAllowed('linkedin', only)) {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
+    // The Snap Pixel: same module, same gates; no page view on load (a mapped one carries its dedup id).
+    if (this.pixels.snapchat?.enabled === true && this.pixels.snapchat.pixel_id && this.initAllowed('snapchat', only)) {
+      this.startDestinationPixel('snapchat', this.pixels.snapchat);
+    }
     // The Pinterest Tag: same module, same gates; pintrk('page') is its init ping.
     if (this.pixels.pinterest?.enabled === true && this.pixels.pinterest.tag_id && this.initAllowed('pinterest', only)) {
       this.startDestinationPixel('pinterest', this.pixels.pinterest);
@@ -1543,7 +1559,7 @@ export class ContainerManager {
     // Authorization is request-scoped, never a positive cached decision. Do not
     // execute newly returned scripts or initialize a new destination here.
     const pixels: PixelConfig = { whop: initialized.whop };
-    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'pinterest'] as const;
+    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest'] as const;
     if (platforms.some(platform => initialized[platform]?.enabled === true)) {
       try {
         const data = await this.readConfiguration('pixel_forwarding');
@@ -1721,6 +1737,12 @@ export class ContainerManager {
       mirror('linkedin', this.trackToDestinationPixel('linkedin', pixels.linkedin, eventName, destinationProperties, eventId,
         { ids, data: destinationData }));
     }
+    // Snap: only the events ingest maps (page views too, when a rule maps one),
+    // each with client_dedup_id = the event id the server sends.
+    if (destinations && pixels?.snapchat?.enabled === true) {
+      mirror('snapchat', this.trackToDestinationPixel('snapchat', pixels.snapchat, eventName, destinationProperties, eventId,
+        { ids, data: destinationData }));
+    }
     // Pinterest: only the events ingest maps (a page view only under a page_visit rule).
     if (destinations && pixels?.pinterest?.enabled === true) {
       mirror('pinterest', this.trackToDestinationPixel('pinterest', pixels.pinterest, eventName, destinationProperties, eventId,
@@ -1728,7 +1750,7 @@ export class ContainerManager {
     }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
     if (this.onSendLog) for (const platform of delivered) this.countSend(platform, 'sent');
-    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'pinterest'].filter((platform) => delivered.has(platform));
+    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest'].filter((platform) => delivered.has(platform));
   }
 
   /**
