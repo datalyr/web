@@ -11,6 +11,8 @@ import type { SdkRemoteConfig } from './config';
 import { asOwnMetaCall, META_STANDARD_EVENTS } from './meta-watch';
 import { appendScriptWithFallback, googleTagGatewayUrl } from './first-party';
 import type { SendLogKind } from './send-log';
+import { googleConversionAccounts, googleConversionParams } from './google-conversion';
+import type { GoogleConversionConfig } from './google-conversion';
 
 // Meta standard events: META_STANDARD_EVENTS in meta-watch.ts (reference verified
 // 2026-09-15). PageView uses track in the base Pixel implementation as well.
@@ -358,6 +360,9 @@ export interface PixelConfig {
     enabled: boolean;
     tag_id: string;
     enhanced_conversions?: boolean;
+    /** Present only while ingest's google_browser_conversion_id flag is on and a
+     *  website Google rule has a browser conversion target (./google-conversion). */
+    conversions?: GoogleConversionConfig;
   };
   tiktok?: {
     enabled: boolean;
@@ -1474,8 +1479,12 @@ export class ContainerManager {
       
       // Initialize gtag
       (window as any).dataLayer = (window as any).dataLayer || [];
-      function gtag(...args: any[]) {
-        (window as any).dataLayer.push(args);
+      // gtag.js processes only `arguments` objects on the dataLayer (a plain
+      // Array is ignored), so push `arguments` exactly as Google's snippet does.
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      function gtag(..._args: any[]) {
+        // eslint-disable-next-line prefer-rest-params
+        (window as any).dataLayer.push(arguments);
       }
       (window as any).gtag = gtag;
       gtag('js', new Date());
@@ -1484,6 +1493,16 @@ export class ContainerManager {
         // browser_bot_drop: no automatic page_view for a dropped bot (key absent otherwise).
         ...(this.isDroppedBot() ? { send_page_view: false } : {}),
       });
+      // Google Ads accounts the browser conversions report to (only with
+      // `conversions` in the config, and never for a DNT / GPC / US opt-out
+      // visitor): each needs its own config on the page. No page_view to it.
+      if (!destinationPrivacyOptOut()) {
+        for (const account of googleConversionAccounts(config.conversions)) {
+          if (account !== config.tag_id) {
+            gtag('config', account, { allow_enhanced_conversions: config.enhanced_conversions !== false, send_page_view: false });
+          }
+        }
+      }
       
       this.log('Google Tag initialized:', config.tag_id);
     } catch (error) {
@@ -1684,8 +1703,21 @@ export class ContainerManager {
               (gtag: any) => gtag('event', sanitizedEventName, { ...sanitizedProperties, send_to: tagId })));
           }
         } else if (host.gtag) {
-          host.gtag('event', sanitizedEventName, sanitizedProperties);
+          const conversions = pixels.google.conversions;
+          if (googleConversionAccounts(conversions).length > 0) {
+            // An Ads account is configured on the page for the conversions:
+            // keep the usual event on the main tag only.
+            host.gtag('event', sanitizedEventName, { ...sanitizedProperties, send_to: String(pixels.google.tag_id) });
+          } else {
+            host.gtag('event', sanitizedEventName, sanitizedProperties);
+          }
           delivered.add('google');
+          // The Google Ads conversion with the server upload's transaction id
+          // (./google-conversion). Only for events a server sender mirrors, and
+          // never for a DNT / GPC / US opt-out visitor (as the destination pixels).
+          const conversion = options.destinationPixels === false || destinationPrivacyOptOut() ? null
+            : googleConversionParams(conversions, { name: eventName, data: destinationData });
+          if (conversion) host.gtag('event', 'conversion', conversion);
         }
       } catch (error) {
         this.log('Error tracking Google Tag event:', error);
