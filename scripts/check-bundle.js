@@ -63,7 +63,7 @@ const RRWEB_MARKERS = ['rr_dataURL', 'rr_mediaState', 'takeFullSnapshot', 'addCu
 const HEAT_MARKERS = ['mode=heat', 'y_pct_max'];
 // Destination pixels (AppLovin, X, ...): their code lives in dl.pixels.<v>.js, injected
 // only for workspaces that configure one; none of it may be in dl.js.
-const PIXELS_MARKERS = ['loader.iife.js', 's.axon.ai', 'static.ads-twitter.com', 'snap.licdn.com', 'sc-static.net', 'pixels_version', 's.pinimg.com'];
+const PIXELS_MARKERS = ['loader.iife.js', 's.axon.ai', 'static.ads-twitter.com', 'snap.licdn.com', 'sc-static.net', 'pixels_version', 's.pinimg.com', 'bat.bing.com'];
 // measured 1.9.10 (AppLovin only): ~4 KB gz; 1.11.0 with Snap + Pinterest: 8299 B gz,
 // and Reddit + Microsoft still to add (~1 KB gz each). The module loads only on
 // sites with a destination pixel configured, never with the core bundle.

@@ -419,7 +419,17 @@ export interface PixelConfig {
     currencies?: Record<string, string>;
     page_visit?: 'auto' | 'rule' | 'none';
   };
-  microsoft?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
+  /** Present only while the Microsoft destination gate is on (ingest
+   *  microsoft-pixel.js, OFF) for an active microsoft-ads connection. The UET
+   *  tag lives in dl.pixels.<v>.js. */
+  microsoft?: {
+    enabled: boolean;
+    tag_id: string;
+    /** DATALYR event name → the UET event action the server sends as eventName. */
+    events?: Record<string, string>;
+    values?: string[];
+    currencies?: Record<string, string>;
+  };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
   /** Present only for workspaces with an active Snapchat connection while the
    *  Snap Pixel gate (ingest SNAPCHAT_BROWSER_PIXEL_ENABLED) is on. The pixel
@@ -1039,6 +1049,10 @@ export class ContainerManager {
     if (this.pixels.reddit?.enabled === true && this.pixels.reddit.pixel_id && this.initAllowed('reddit', only)) {
       this.startDestinationPixel('reddit', this.pixels.reddit);
     }
+    // The Microsoft UET tag: same module, same gates; push('pageLoad') counts the page view.
+    if (this.pixels.microsoft?.enabled === true && this.pixels.microsoft.tag_id && this.initAllowed('microsoft', only)) {
+      this.startDestinationPixel('microsoft', this.pixels.microsoft);
+    }
   }
 
   /** consent_tools: a destination's consent rule (no gate = met). Never throws. */
@@ -1571,7 +1585,7 @@ export class ContainerManager {
     // Authorization is request-scoped, never a positive cached decision. Do not
     // execute newly returned scripts or initialize a new destination here.
     const pixels: PixelConfig = { whop: initialized.whop };
-    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit'] as const;
+    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit', 'microsoft'] as const;
     if (platforms.some(platform => initialized[platform]?.enabled === true)) {
       try {
         const data = await this.readConfiguration('pixel_forwarding');
@@ -1580,7 +1594,7 @@ export class ContainerManager {
           const prior = initialized[platform];
           const current = data?.pixels?.[platform];
           const id = platform === 'google' ? 'tag_id' : platform === 'applovin' ? 'event_key'
-            : platform === 'linkedin' ? 'partner_id' : platform === 'pinterest' ? 'tag_id' : 'pixel_id';
+            : platform === 'linkedin' ? 'partner_id' : (platform === 'pinterest' || platform === 'microsoft') ? 'tag_id' : 'pixel_id';
           if (prior?.enabled === true && current?.enabled === true
             && typeof current[id] === 'string' && current[id].length > 0
             && current[id] === (prior as any)[id]) {
@@ -1764,9 +1778,15 @@ export class ContainerManager {
     if (destinations && pixels?.reddit?.enabled === true) {
       mirror('reddit', this.trackToDestinationPixel('reddit', pixels.reddit, eventName, destinationProperties, eventId, { ids, data: destinationData }));
     }
+    // Microsoft: conversions only (push('pageLoad') already counted the page
+    // view), each with event_id = the eventId the Conversions API sender sends.
+    if (destinations && pixels?.microsoft?.enabled === true && !isPageEvent(eventName)) {
+      mirror('microsoft', this.trackToDestinationPixel('microsoft', pixels.microsoft, eventName, destinationProperties, eventId,
+        { ids, data: destinationData }));
+    }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
     if (this.onSendLog) for (const platform of delivered) this.countSend(platform, 'sent');
-    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit'].filter((platform) => delivered.has(platform));
+    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit', 'microsoft'].filter((platform) => delivered.has(platform));
   }
 
   /**

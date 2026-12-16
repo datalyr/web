@@ -17,6 +17,7 @@ import { LinkedInInsightTag } from './linkedin';
 import { SnapPixel } from './snapchat';
 import { PinterestTag } from './pinterest';
 import { RedditPixel } from './reddit';
+import { MicrosoftUetTag } from './microsoft';
 
 interface Platform {
   load(config: any, ctx: PixelLoadContext): Promise<PixelLoadStatus>;
@@ -25,7 +26,7 @@ interface Platform {
 
 export function createPixelsModule(): DestinationPixelsModule & { platforms: Record<string, Platform>; pixels_version: string } {
   const platforms: Record<string, Platform> = {
-    applovin: new AppLovinPixel(), x: new XPixel(), linkedin: new LinkedInInsightTag(), snapchat: new SnapPixel(), pinterest: new PinterestTag(), reddit: new RedditPixel(),
+    applovin: new AppLovinPixel(), x: new XPixel(), linkedin: new LinkedInInsightTag(), snapchat: new SnapPixel(), pinterest: new PinterestTag(), reddit: new RedditPixel(), microsoft: new MicrosoftUetTag(),
   };
   return {
     api: PIXELS_API,

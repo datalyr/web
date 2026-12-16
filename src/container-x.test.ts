@@ -116,7 +116,6 @@ describe('X Pixel: loading and gating', () => {
 
   test('config keys registered ahead of their pixels are ignored: nothing loads or sends for them', async () => {
     const pending = {
-      microsoft: { enabled: true, tag_id: '12345678', events: { purchase: 'purchase' } },
       ga4: { enabled: true, measurement_id: 'G-ABC123', events: { purchase: 'purchase' } },
     };
     respond({ ...x(), ...pending });
@@ -129,7 +128,6 @@ describe('X Pixel: loading and gating', () => {
   test('a config naming only keys registered ahead of their pixels: the module is not fetched, nothing loads or sends', async () => {
     clearGlobal(PIXELS_GLOBAL);
     const fetchMock = respond({
-      microsoft: { enabled: true, tag_id: '12345678' },
       ga4: { enabled: true, measurement_id: 'G-ABC123' },
     });
     manager = new ContainerManager({ workspaceId: 'ws', sdkVersion: '1.9.10' });
