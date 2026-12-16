@@ -46,6 +46,33 @@ export interface SdkRemoteConfig {
   // replay: init() `heatmaps: false` disables, nothing at init enables. Heat mode uses
   // the replay module (dl.replay.<v>.js) and replay.v as its version.
   heatmaps?: HeatmapsRemoteConfig;
+  // Switch (dashboard feature flag): send the first page view without waiting
+  // for this config. Not folded into DatalyrConfig; remembered for the next
+  // page load by fast-pageview.ts. Anything but `true` = off.
+  fast_first_pageview?: boolean;
+  // Switch (dashboard feature flag): capture more click ids and platform cookies
+  // (attribution.ts EXTRA_*). Not folded into DatalyrConfig. Anything but `true` = off.
+  extra_link_signals?: boolean;
+  // Switch (dashboard feature flag): read consent from the page's consent banner
+  // (consent-tools.ts). Not folded into DatalyrConfig. Anything but `true` = off.
+  consent_tools?: boolean;
+  // With consent_tools: per destination key ('meta', 'google', 'tiktok', ...) the
+  // consent a destination needs: 'off' | 'analytics' | 'marketing' (default) | 'strict'.
+  consent_rules?: Record<string, string>;
+  // Switches (dashboard feature flags), not folded into DatalyrConfig; anything but `true` = off.
+  // browser_bot_drop: events from an automated browser are not sent (browser-bots.ts).
+  browser_bot_drop?: boolean;
+  // meta_pixel_watch: count other tools' Meta pixel calls, detect only (meta-watch.ts).
+  meta_pixel_watch?: boolean;
+  // browser_send_log: per-destination counts once per page on a batch body (send-log.ts).
+  browser_send_log?: boolean;
+  // first_party_modules: load dl.pixels / dl.replay from the customer domain dl.js came from (first-party.ts).
+  first_party_modules?: boolean;
+  // google_tag_gateway: load gtag.js through the customer domain (/gtg/<ID>/?id=<ID>) (first-party.ts).
+  google_tag_gateway?: boolean;
+  // FX-126 (remote only, never folded into DatalyrConfig, so init() cannot turn it
+  // on): keep a DATALYR-signed Klaviyo link token for the session. Off by default.
+  klaviyoSessionToken?: boolean;
 }
 
 /** Keys the remote config is allowed to fill on DatalyrConfig. */

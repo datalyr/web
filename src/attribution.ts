@@ -19,6 +19,18 @@ export class AttributionManager {
   // with the params cache on SPA navigation). Applied only while marketing is allowed.
   private referrerTwclid: string | null = null;
   private static readonly KLAVIYO_BINDING_TTL_MS = 10 * 60 * 1000;
+  // FX-126 (remote switch `klaviyoSessionToken`, off by default): a DATALYR-signed
+  // link token kept for the browser session, never past a dlk2 token's expiry.
+  // Shape only; ingest verifies the signature on every event that carries it.
+  private static readonly KLAVIYO_SESSION_TOKEN_KEY = 'dl_klaviyo_session_token';
+  private static readonly KLAVIYO_TOKEN_RE = /^(?:dlk1\.[A-Za-z0-9]{1,64}\.[A-Za-z0-9_-]{43}|dlk2\.[A-Za-z0-9]{1,64}\.(\d{1,12})\.[A-Za-z0-9_-]{43})$/;
+  static readonly KLAVIYO_SESSION_EVENTS: ReadonlySet<string> = new Set(['view_item', 'add_to_cart', 'checkout_started']);
+  private klaviyoSessionTokenEnabled = false;
+  private klaviyoSessionTokenGeneration = 0;
+  private klaviyoSessionToken: { token: string; expiresAt: number | null; sessionId: string | null } | null = null;
+  // True only for a token captured from this page load's URL: a kept token that
+  // was never tied to a session must not be carried into a later one (verify N3).
+  private klaviyoTokenCapturedThisLoad = false;
   private attributionWindow: number;
   private trackedParams: string[];
   private queryParamsCache: Record<string, string> | null = null;
@@ -109,7 +121,44 @@ export class AttributionManager {
   private MARKETING_COOKIES = [
     '_fbp', '_fbc', '_gcl_aw', '_gcl_dc', '_gcl_gb', '_gcl_ha', '_gac', '_ttp', '_ttc', '_scid',
     '_twclid', '_twpid', '_axeid', '_axwrt', 'axwrt', '_axart', '_li_fat_id',
+    // extra_link_signals (ad cookies only; GA4 session id and Segment's anonymous id
+    // are analytics-scoped like _ga/_gid and stay).
+    '_gcl_au', '_rdt_uuid',
   ];
+  // extra_link_signals (remote switch, off unless exactly true). Captured only while the
+  // switch is on; marketing-scoped like every CLICK_IDS entry (stripped from payloads on a
+  // decline, and not kept in stored touches under a decline).
+  // Click evidence: may be the primary clickId, after every existing click id.
+  private EXTRA_CLICK_IDS = [
+    'tblcid',   // Taboola
+    'mgidcid',  // MGID
+    'awc',      // Awin
+  ];
+  // Real landing params stored under an existing canonical click id. Outbrain's click-id
+  // macro is appended under a param name the advertiser chooses; these two are common.
+  private EXTRA_CLICK_ID_ALIASES: Record<string, string> = {
+    ob_click_id: 'obclid',
+    dicbo: 'obclid',
+  };
+  // Kept with the visit, but not click evidence (never the primary clickId, never a
+  // real signal alone): a Google source marker, a share id and an email campaign id.
+  // (Klaviyo's _kx is left out: a Klaviyo profile id never enters touch storage.)
+  private EXTRA_NON_EVIDENCE_IDS = [
+    'gclsrc',   // Google (source of a gclid: aw.ds, ds, ...)
+    'igshid',   // Instagram share
+    'mc_cid',   // Mailchimp campaign
+  ];
+  private extraLinkSignalsFn?: () => boolean;
+  // The landing URL's params, kept in memory for the page (queryParamsCache is cleared
+  // on SPA navigation), so ids the switch enables can still be read from the landing
+  // URL when the switch only becomes known after the landing capture.
+  private landingParams: Record<string, string> | null = null;
+  private landingTouchStored = { first: false, last: false };
+  // When the landing capture ran, and the timestamp of the last touch stored from the
+  // landing URL: a stored last touch newer than both came from a later navigation.
+  private landingCapturedAt: number | null = null;
+  private landingLastTouchAt: number | null = null;
+  private lateExtrasApplied = false;
   // live marketing-consent predicate. Absent = allowed (preserves today's behavior);
   // returns false ONLY on an explicit decline (Shopify marketing:false / setConsent
   // marketing|sale=false), and is re-evaluated per event so a later grant restores capture.
@@ -120,12 +169,24 @@ export class AttributionManager {
     trackedParams?: string[];
     marketingAllowed?: () => boolean;
     replaceVisibleUrl?: (url: string) => void;
+    /** extra_link_signals switch (live; read per capture). Absent = off. */
+    extraLinkSignals?: () => boolean;
   } = {}) {
     this.attributionWindow = options.attributionWindow || 90 * 24 * 60 * 60 * 1000; // 90 days (increased from 30 for B2B sales cycles)
     // Merge default tracked params with user-provided ones
     this.trackedParams = [...this.DEFAULT_TRACKED_PARAMS, ...(options.trackedParams || [])];
     this.marketingAllowedFn = options.marketingAllowed;
     this.replaceVisibleUrl = options.replaceVisibleUrl;
+    this.extraLinkSignalsFn = options.extraLinkSignals;
+  }
+
+  /** extra_link_signals: on only when the predicate returns exactly true. */
+  private extraLinkSignalsOn(): boolean {
+    try {
+      return this.extraLinkSignalsFn ? this.extraLinkSignalsFn() === true : false;
+    } catch {
+      return false;
+    }
   }
 
   private validKlaviyoProfileId(value: unknown): string | null {
@@ -140,7 +201,15 @@ export class AttributionManager {
     if (!Object.prototype.hasOwnProperty.call(params, 'dl_kprofile_id')) return;
     const profileId = this.validKlaviyoProfileId(params.dl_kprofile_id);
     delete params.dl_kprofile_id;
-    if (profileId && this.isMarketingAllowed()) this.pendingKlaviyoProfileId = profileId;
+    if (profileId && this.isMarketingAllowed()) {
+      this.pendingKlaviyoProfileId = profileId;
+      const kept = this.signedTokenShape(profileId);
+      if (kept) {
+        this.klaviyoSessionToken = kept;
+        this.klaviyoTokenCapturedThisLoad = true;
+        this.persistKlaviyoSessionToken();
+      }
+    }
 
     try {
       const url = new URL(window.location.href);
@@ -159,6 +228,15 @@ export class AttributionManager {
    * a reload before the landing event is queued; it is not a profile cache. */
   async hydrateKlaviyoProfileBinding(): Promise<void> {
     const now = Date.now();
+    if (!this.klaviyoSessionToken) {
+      const kept = await storage.getEncrypted(AttributionManager.KLAVIYO_SESSION_TOKEN_KEY, null);
+      const shaped = typeof kept?.token === 'string' ? this.signedTokenShape(kept.token) : null;
+      if (shaped && this.isMarketingAllowed()) {
+        this.klaviyoSessionToken = { ...shaped, sessionId: typeof kept.sessionId === 'string' ? kept.sessionId : null };
+      } else if (kept) {
+        storage.remove(AttributionManager.KLAVIYO_SESSION_TOKEN_KEY);
+      }
+    }
     if (!this.pendingKlaviyoProfileId) {
       const stored = await storage.getEncrypted(AttributionManager.KLAVIYO_BINDING_KEY, null);
       const restored = this.validKlaviyoProfileId(stored?.profileId);
@@ -176,6 +254,76 @@ export class AttributionManager {
     }
   }
 
+  /** A token of a signed shape (never a raw id), with a dlk2 token's own expiry. */
+  private signedTokenShape(value: string): { token: string; expiresAt: number | null; sessionId: null } | null {
+    const m = AttributionManager.KLAVIYO_TOKEN_RE.exec(value);
+    if (!m) return null;
+    const expiresAt = m[1] ? Number(m[1]) * 1000 : null;
+    if (expiresAt !== null && !(expiresAt > Date.now())) return null;
+    return { token: value, expiresAt, sessionId: null };
+  }
+
+  private persistKlaviyoSessionToken(): void {
+    if (!this.klaviyoSessionTokenEnabled || !this.klaviyoSessionToken) return;
+    const generation = this.klaviyoSessionTokenGeneration;
+    storage.setEncrypted(AttributionManager.KLAVIYO_SESSION_TOKEN_KEY, { ...this.klaviyoSessionToken })
+      // A drop that happened while the encrypted write was in flight wins.
+      .then(() => { if (generation !== this.klaviyoSessionTokenGeneration) storage.remove(AttributionManager.KLAVIYO_SESSION_TOKEN_KEY); })
+      .catch(() => { /* kept in memory only */ });
+  }
+
+  private dropKlaviyoSessionToken(): void {
+    this.klaviyoSessionTokenGeneration += 1;
+    this.klaviyoSessionToken = null;
+    this.klaviyoTokenCapturedThisLoad = false;
+    storage.remove(AttributionManager.KLAVIYO_SESSION_TOKEN_KEY);
+  }
+
+  /** Ties the kept token to the current session (at startup and on every session
+   * change). A token captured on this page load takes this session; any other
+   * token belongs to its own session only, so a different session drops it. */
+  bindKlaviyoSessionToken(sessionId: string): void {
+    const kept = this.klaviyoSessionToken;
+    if (!kept) return;
+    if (!sessionId) { this.dropKlaviyoSessionToken(); return; }
+    if (kept.sessionId === null) {
+      if (!this.klaviyoTokenCapturedThisLoad) { this.dropKlaviyoSessionToken(); return; }
+      kept.sessionId = sessionId;
+      this.persistKlaviyoSessionToken();
+      return;
+    }
+    if (kept.sessionId !== sessionId) this.dropKlaviyoSessionToken();
+  }
+
+  /** reset(): the next user never inherits the previous user's signed token. */
+  resetKlaviyoSessionToken(): void {
+    this.dropKlaviyoSessionToken();
+  }
+
+  /** Remote switch `klaviyoSessionToken` (container config). Off clears what was kept. */
+  setKlaviyoSessionTokenEnabled(enabled: boolean): void {
+    this.klaviyoSessionTokenEnabled = enabled === true;
+    if (this.klaviyoSessionTokenEnabled) this.persistKlaviyoSessionToken();
+    else this.dropKlaviyoSessionToken();
+  }
+
+  /** The session's signed token for a later Klaviyo-relevant event, or null. */
+  klaviyoSessionTokenFor(eventName: string, sessionId: string, now = Date.now()): string | null {
+    if (!this.klaviyoSessionTokenEnabled || !AttributionManager.KLAVIYO_SESSION_EVENTS.has(eventName)) return null;
+    const kept = this.klaviyoSessionToken;
+    if (!kept) return null;
+    if (!this.isMarketingAllowed() || !sessionId || (kept.expiresAt !== null && !(kept.expiresAt > now))
+      || (kept.sessionId !== null && kept.sessionId !== sessionId)) {
+      this.dropKlaviyoSessionToken();
+      return null;
+    }
+    if (kept.sessionId === null) {
+      kept.sessionId = sessionId;
+      this.persistKlaviyoSessionToken();
+    }
+    return kept.token;
+  }
+
   /** One-shot binding for the next queued event. */
   consumeKlaviyoProfileBinding(): string | null {
     if (!this.isMarketingAllowed()) this.pendingKlaviyoProfileId = null;
@@ -188,6 +336,73 @@ export class AttributionManager {
   // default (no predicate / no signal) = allowed → byte-identical to prior behavior.
   private isMarketingAllowed(): boolean {
     return this.marketingAllowedFn ? this.marketingAllowedFn() !== false : true;
+  }
+
+  /**
+   * extra_link_signals turned on after the landing capture (the switch arrives with
+   * /container-scripts): read the switch's ids from the landing URL kept in memory and
+   * add them to this visit's stored touches. Same precedence as a capture with the
+   * switch on (an existing click id is never replaced); consent scoping as in
+   * touchForStorage. Once per page; no-op while the switch is off or before any
+   * landing capture. Cookies need nothing here: they are read on every event.
+   */
+  applyLateExtraLinkSignals(): void {
+    if (this.lateExtrasApplied || !this.landingParams || !this.extraLinkSignalsOn()) return;
+    // Under a marketing decline none of these ids is kept at rest (touchForStorage).
+    if (!this.isMarketingAllowed()) return;
+    // A later navigation (SPA) already stored a newer last touch before the switch
+    // arrived: that touch wins, and the landing's ids are not added anywhere.
+    const stored = this.getLastTouch();
+    const landingAt = this.landingLastTouchAt ?? this.landingCapturedAt;
+    if (stored && typeof stored.timestamp === 'number' && landingAt !== null && stored.timestamp > landingAt) return;
+    this.lateExtrasApplied = true;
+    try {
+      const saved = this.queryParamsCache;
+      let landing: Attribution;
+      try {
+        this.queryParamsCache = this.landingParams;
+        landing = this.captureAttribution();
+      } finally {
+        this.queryParamsCache = saved;
+      }
+      const extraKeys = [...this.EXTRA_CLICK_IDS, ...this.EXTRA_NON_EVIDENCE_IDS, 'obclid'];
+      if (!extraKeys.some((k) => landing[k])) return;
+      const extraIsClick = !!landing.clickIdType
+        && (this.EXTRA_CLICK_IDS.includes(landing.clickIdType)
+          || (landing.clickIdType === 'obclid' && !this.landingParams.obclid));
+
+      const merge = (stored: Attribution): Attribution => {
+        const merged: Attribution = { ...stored };
+        for (const k of extraKeys) {
+          if (landing[k] && !merged[k]) merged[k] = landing[k];
+        }
+        if (!merged.clickId && extraIsClick) {
+          merged.clickId = landing.clickId;
+          merged.clickIdType = landing.clickIdType;
+          merged.source = landing.source;
+          merged.medium = landing.medium;
+        }
+        return this.touchForStorage(merged);
+      };
+
+      const last = this.getLastTouch();
+      if (this.landingTouchStored.last && last) {
+        storage.set('dl_last_touch', merge(last));
+      } else if (extraIsClick) {
+        // The landing had no signal before the switch; its new click id is one now.
+        this.storeLastTouch(this.touchForStorage(landing));
+        this.landingTouchStored.last = true;
+      }
+      const first = this.getFirstTouch();
+      if (this.landingTouchStored.first && first) {
+        storage.set('dl_first_touch', merge(first));
+      } else if (!first && extraIsClick) {
+        this.storeFirstTouch(this.touchForStorage(landing));
+        this.landingTouchStored.first = true;
+      }
+    } catch {
+      // never breaks tracking
+    }
   }
 
   /**
@@ -280,6 +495,10 @@ export class AttributionManager {
     const params = this.queryParamsCache || getAllQueryParams();
     if (!this.queryParamsCache) {
       this.queryParamsCache = params;
+      if (!this.landingParams) {
+        this.landingParams = params;
+        this.landingCapturedAt = Date.now();
+      }
       this.recoverReferrerTwclid(params);
     }
 
@@ -348,6 +567,35 @@ export class AttributionManager {
       }
       attribution.twclid = this.referrerTwclid;
       this.rememberTwclid(this.referrerTwclid);
+    }
+
+    // extra_link_signals: more click ids, after every existing one, the
+    // referrer-recovered twclid included (never outranking any of them).
+    if (this.extraLinkSignalsOn()) {
+      for (const clickId of this.EXTRA_CLICK_IDS) {
+        const value = params[clickId];
+        if (value) {
+          if (!attribution.clickId) {
+            attribution.clickId = value;
+            attribution.clickIdType = clickId;
+          }
+          attribution[clickId] = value;
+        }
+      }
+      for (const [param, canonical] of Object.entries(this.EXTRA_CLICK_ID_ALIASES)) {
+        const value = params[param];
+        if (value && !attribution[canonical]) {
+          if (!attribution.clickId) {
+            attribution.clickId = value;
+            attribution.clickIdType = canonical;
+          }
+          attribution[canonical] = value;
+        }
+      }
+      for (const id of this.EXTRA_NON_EVIDENCE_IDS) {
+        const value = params[id];
+        if (value) attribution[id] = value;
+      }
     }
 
     // Capture custom tracked parameters
@@ -539,6 +787,18 @@ export class AttributionManager {
     // LinkedIn Insight Tag's first-party cookie. Its name is the URL param's, so it ships
     // as `_li_fat_id` and never overwrites (or poses as) a URL-captured li_fat_id.
     adCookies._li_fat_id = cookies.get('li_fat_id');
+
+    // extra_link_signals: Google's conversion linker (_gcl_au) and Reddit's pixel id
+    // (_rdt_uuid) are ad cookies (marketing); the GA4 session (from _ga_<id>) and
+    // Segment's anonymous id are analytics-scoped like _ga. Off = none of these keys.
+    if (this.extraLinkSignalsOn()) {
+      adCookies._gcl_au = cookies.get('_gcl_au');
+      adCookies._rdt_uuid = cookies.get('_rdt_uuid');
+      const ga4 = readGa4Session();
+      adCookies.ga_session_id = ga4?.sessionId ?? null;
+      adCookies.ga_measurement_id = ga4?.measurementId ?? null;
+      adCookies.ajs_anonymous_id = readSegmentAnonymousId(cookies.get('ajs_anonymous_id'));
+    }
     
     // Generate _fbp if missing (Facebook browser ID). only when marketing is allowed.
     if (marketingAllowed && !adCookies._fbp && (this.hasClickId('fbclid') || adCookies._fbc)) {
@@ -645,14 +905,26 @@ export class AttributionManager {
    * twclid never gets here under a decline: captureAttribution does not apply it.)
    */
   private touchForStorage(a: Attribution): Attribution {
-    if (this.isMarketingAllowed() || !('alart' in a)) return a;
-    const { alart: _alart, ...rest } = a;
+    if (this.isMarketingAllowed()) return a;
+    // extra_link_signals ids are newer than that rule: none of them is kept at rest
+    // under a decline (Instagram's igshid points at a person).
+    const notKept = ['alart', ...this.EXTRA_CLICK_IDS, ...this.EXTRA_NON_EVIDENCE_IDS];
+    if (!notKept.some((k) => k in a)) return a;
+    const rest: Attribution = { ...a };
+    for (const k of notKept) delete rest[k];
+    if (rest.clickIdType && this.EXTRA_CLICK_IDS.includes(rest.clickIdType)) {
+      delete rest.clickId;
+      delete rest.clickIdType;
+    }
     return rest;
   }
 
   private nonEvidenceIds(a: Attribution): Record<string, string> {
     const out: Record<string, string> = {};
     for (const k of this.NON_CLICK_EVIDENCE_IDS) if (a[k]) out[k] = a[k];
+    if (this.extraLinkSignalsOn()) {
+      for (const k of this.EXTRA_NON_EVIDENCE_IDS) if (a[k]) out[k] = a[k];
+    }
     return out;
   }
 
@@ -739,9 +1011,14 @@ export class AttributionManager {
     // overwrite stored attribution with the 'direct'/'none' floor of an internal nav.
     if (!firstTouch && hasRealAttribution) {
       this.storeFirstTouch(this.touchForStorage(current));
+      if (this.queryParamsCache === this.landingParams) this.landingTouchStored.first = true;
     }
     if (hasRealAttribution) {
       this.storeLastTouch(this.touchForStorage(current));
+      if (this.queryParamsCache === this.landingParams) {
+        this.landingTouchStored.last = true;
+        if (typeof current.timestamp === 'number') this.landingLastTouchAt = current.timestamp;
+      }
     }
 
     const result: Record<string, any> = {
@@ -780,6 +1057,17 @@ export class AttributionManager {
         : 0
     };
 
+    // The touch record's own bookkeeping is not an event property. `timestamp` is when the
+    // touch was captured (on the no-signal path above, a stored touch up to the attribution
+    // window old; on a fresh signal, ~now), and `captured_at` / `expires_at` exist only on
+    // stored records. Spread into every event they were read downstream as the event's time.
+    // The touch times stay available as first_touch_timestamp / last_touch_timestamp. Only
+    // the returned object is cleaned: dl_first_touch / dl_last_touch keep all three, which
+    // expiry depends on.
+    delete result.timestamp;
+    delete result.captured_at;
+    delete result.expires_at;
+
     // strip MARKETING-scoped signals (click IDs + ad cookies) from the event payload
     // when marketing consent is declined — analytics-scoped fields (utm_*, source/medium/
     // campaign, first/last touch, _ga/_gid) stay. Ad ENTITY ids (campaign_id/adset_id/
@@ -790,6 +1078,8 @@ export class AttributionManager {
       const marketingKeys = [
         ...this.CLICK_IDS,
         ...Object.values(this.CLICK_ID_ALIASES),
+        ...this.EXTRA_CLICK_IDS,
+        ...this.EXTRA_NON_EVIDENCE_IDS,
         'clickId', 'clickIdType',
         ...this.MARKETING_COOKIES,
       ];
@@ -821,7 +1111,11 @@ export class AttributionManager {
         obclid: 'outbrain',     // 9.A.6
         irclid: 'impact',       // 9.A.6: Impact Radius
         ko_click_id: 'klaviyo', // 9.A.6
-        aleid: 'applovin'
+        aleid: 'applovin',
+        // extra_link_signals (only ever the clickIdType while the switch is on)
+        tblcid: 'taboola',
+        mgidcid: 'mgid',
+        awc: 'awin'
       };
       
       return clickIdSources[attribution.clickIdType] || 'paid';
@@ -943,4 +1237,58 @@ export class AttributionManager {
       storage.remove('dl_last_touch');
     }
   }
+}
+
+/**
+ * GA4 session from the `_ga_<container>` cookie (extra_link_signals). Two formats:
+ *   GS1.1.<sessionId>.<sessionNumber>.<engaged>.<timestamp>...
+ *   GS2.1.s<sessionId>$o<sessionNumber>$g<engaged>$t<timestamp>...
+ * The first cookie that parses wins. Returns the session id and the measurement id
+ * (`G-` + the cookie-name suffix), or null.
+ */
+export function readGa4Session(cookieString?: string): { sessionId: string; measurementId: string } | null {
+  try {
+    const raw = cookieString ?? (typeof document !== 'undefined' ? document.cookie : '');
+    if (!raw) return null;
+    for (const part of raw.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      const name = part.slice(0, eq).trim();
+      const match = /^_ga_([A-Za-z0-9]{4,20})$/.exec(name);
+      if (!match) continue;
+      let value = part.slice(eq + 1).trim();
+      try { value = decodeURIComponent(value); } catch { /* keep raw */ }
+      const sessionId = parseGa4SessionId(value);
+      if (sessionId) return { sessionId, measurementId: `G-${match[1].toUpperCase()}` };
+    }
+  } catch {
+    // unreadable cookies: no GA4 session
+  }
+  return null;
+}
+
+/** The session id inside a `_ga_<container>` value (GS1 or GS2), or null. */
+export function parseGa4SessionId(value: string): string | null {
+  if (typeof value !== 'string') return null;
+  let sessionId: string | undefined;
+  if (value.startsWith('GS1.')) {
+    sessionId = value.split('.')[2];
+  } else if (value.startsWith('GS2.')) {
+    const fields = value.split('.').slice(2).join('.').split('$');
+    const s = fields.find((f) => f.startsWith('s'));
+    sessionId = s ? s.slice(1) : undefined;
+  }
+  return sessionId && /^\d{1,20}$/.test(sessionId) ? sessionId : null;
+}
+
+/** Segment's ajs_anonymous_id holds a JSON string ("..."); ship the bare id. */
+export function readSegmentAnonymousId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  let id = value.trim();
+  if (id.includes('%22')) {
+    try { id = decodeURIComponent(id); } catch { /* keep */ }
+  }
+  id = id.replace(/^"+|"+$/g, '').trim();
+  if (!id || id.length > 200) return null;
+  return id;
 }

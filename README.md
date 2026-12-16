@@ -62,6 +62,22 @@ datalyr.reset();
 
 With the script tag, the SDK calls `init()` for you. The same methods are on `window.datalyr`.
 
+### Calls before the script loads
+
+The script tag loads with `defer`, so code that runs earlier finds no `window.datalyr` and its calls are lost. To keep them, paste this stub above the script tag (needs version 1.11.0 or later):
+
+```html
+<script>
+!function(w){if(w.datalyr)return;var d=w.datalyr={__dl_stub:1,q:[]};["init","track","page","identify","alias","group","screen","setConsent","optOut","optIn","reset","setSuperProperties","unsetSuperProperty","trackAppDownloadClick","flush"].forEach(function(n){d[n]=function(){if(!(d.q.length>=100))d.q.push([n].concat([].slice.call(arguments)))}})}(window);
+</script>
+```
+
+When the SDK starts it takes the queued calls and makes them after `init()`: consent calls (`setConsent`, `optOut`, `optIn`) first, then every other call in the order it was made (`identify` and `reset` are not moved ahead). At most 100 calls are kept. Only the methods listed in the stub are queued; getters such as `getVisitorId()` are not available until the script has loaded. Without the script tag's `data-workspace-id`, the first queued `init()` is used.
+
+### Consent banners
+
+When `consent_tools` is turned on for your workspace, the SDK reads the visitor's choice from OneTrust, Cookiebot, Usercentrics, CookieYes, Didomi or Google consent mode on the page and follows it like a `setConsent()` call: no analytics consent, no events; no marketing consent, no ad pixels. Order, per purpose: your own `setConsent()` call first, then Shopify's Customer Privacy, then the banner; with none of these, tracking is allowed. The banner's answer is kept in memory only. An ad pixel that is not allowed yet is not loaded and its events wait (up to 25 per destination, 30 minutes) until the visitor accepts. If a supported banner is on the page but has not answered yet, ad pixels and custom scripts wait until it answers (after 30 minutes the waiting events are dropped, the pixels stay off). Google consent mode settings for a region only (`region: [...]`) are ignored, since the SDK does not know the visitor's country. OneTrust sites that use only legacy numeric or custom group ids (no `C0002` / `C0004`) are read as no answer; call `setConsent()` from your OneTrust callback instead.
+
 ## Check it works
 
 1. Open your site in a private window.
