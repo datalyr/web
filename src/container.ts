@@ -1019,7 +1019,7 @@ export class ContainerManager {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
     // The Snap Pixel: same module, same gates; no page view on load (a mapped one carries its dedup id).
-    if (this.pixels.snapchat?.enabled === true && this.pixels.snapchat.pixel_id) {
+    if (this.pixels.snapchat?.enabled === true && this.pixels.snapchat.pixel_id && this.initAllowed('snapchat', only)) {
       this.startDestinationPixel('snapchat', this.pixels.snapchat);
     }
   }

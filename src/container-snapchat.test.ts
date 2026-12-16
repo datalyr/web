@@ -171,6 +171,13 @@ describe('Snap Pixel: loading and gating', () => {
     expect(await manager.trackToPixels('signup', {}, 'e1')).toEqual([]);
     expect(tracks()).toEqual([]);
   });
+  test("consent_tools: the Snap Pixel is not loaded while the 'snapchat' rule is not met (deferred for the release)", async () => {
+    respond(snap());
+    manager = new ContainerManager({ workspaceId: 'ws', sdkVersion: '1.10.0', destinationGate: (key) => key !== 'snapchat' });
+    await manager.init();
+    expect(manager.heldDestinations().deferred).toEqual(['snapchat']);
+    expect(snapScripts()).toHaveLength(0);
+  });
 });
 
 describe('Snap Pixel: window.snaptr changes after load', () => {
