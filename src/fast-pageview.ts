@@ -28,6 +28,10 @@ interface RememberedFastPageView {
   strict: boolean;
   dnt?: boolean;
   gpc?: boolean;
+  /** fast_first_pageview was on (absent in records that predate extra_link_signals = on). */
+  fpv?: boolean;
+  /** extra_link_signals was on. */
+  els?: boolean;
 }
 
 function readRemembered(workspaceId: string, now: number): RememberedFastPageView | null {
@@ -42,7 +46,17 @@ function readRemembered(workspaceId: string, now: number): RememberedFastPageVie
 export function fastFirstPageViewRemembered(workspaceId: string, now: number = Date.now()): boolean {
   try {
     const saved = readRemembered(workspaceId, now);
-    return !!saved && saved.strict === false;
+    return !!saved && saved.strict === false && saved.fpv !== false;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the last config this browser saw (recently, same workspace) had extra_link_signals on. */
+export function extraLinkSignalsRemembered(workspaceId: string, now: number = Date.now()): boolean {
+  try {
+    const saved = readRemembered(workspaceId, now);
+    return !!saved && saved.els === true;
   } catch {
     return false;
   }
@@ -65,7 +79,7 @@ export function rememberedPrivacyPolicy(
   }
 }
 
-/** Record (or clear) the switch, with the privacy policy of the config that just arrived. */
+/** Record (or clear) the switches, with the privacy policy of the config that just arrived. */
 export function rememberFastFirstPageView(
   workspaceId: string,
   remote: SdkRemoteConfig | null | undefined,
@@ -73,8 +87,11 @@ export function rememberFastFirstPageView(
 ): void {
   try {
     if (!remote || typeof remote !== 'object') return; // no config arrived: keep what is stored
-    if (remote.fast_first_pageview === true && remote.privacyMode !== 'strict') {
-      const value: RememberedFastPageView = { v: 1, ws: workspaceId, at: now, strict: false };
+    const strict = remote.privacyMode === 'strict';
+    const fpv = remote.fast_first_pageview === true && !strict;
+    const els = remote.extra_link_signals === true;
+    if (fpv || els) {
+      const value: RememberedFastPageView = { v: 1, ws: workspaceId, at: now, strict, fpv, els };
       if (typeof remote.respectDoNotTrack === 'boolean') value.dnt = remote.respectDoNotTrack;
       if (typeof remote.respectGlobalPrivacyControl === 'boolean') value.gpc = remote.respectGlobalPrivacyControl;
       storage.set(FAST_PAGEVIEW_KEY, value);
