@@ -66,6 +66,9 @@ export interface SdkRemoteConfig {
   first_party_modules?: boolean;
   // google_tag_gateway: load gtag.js through the customer domain (/gtg/<ID>/?id=<ID>) (first-party.ts).
   google_tag_gateway?: boolean;
+  // FX-126 (remote only, never folded into DatalyrConfig, so init() cannot turn it
+  // on): keep a DATALYR-signed Klaviyo link token for the session. Off by default.
+  klaviyoSessionToken?: boolean;
 }
 
 /** Keys the remote config is allowed to fill on DatalyrConfig. */
