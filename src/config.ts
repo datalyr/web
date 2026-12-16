@@ -62,6 +62,10 @@ export interface SdkRemoteConfig {
   meta_pixel_watch?: boolean;
   // browser_send_log: per-destination counts once per page on a batch body (send-log.ts).
   browser_send_log?: boolean;
+  // first_party_modules: load dl.pixels / dl.replay from the customer domain dl.js came from (first-party.ts).
+  first_party_modules?: boolean;
+  // google_tag_gateway: load gtag.js through the customer domain (/gtg/<ID>/?id=<ID>) (first-party.ts).
+  google_tag_gateway?: boolean;
 }
 
 /** Keys the remote config is allowed to fill on DatalyrConfig. */

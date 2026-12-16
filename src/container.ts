@@ -9,6 +9,7 @@ import { DestinationPixelsLoader, destinationPrivacyOptOut, pixelIdFields } from
 import type { DestinationPixelPlatform, PixelLoadStatus } from './destination-pixels';
 import type { SdkRemoteConfig } from './config';
 import { asOwnMetaCall, META_STANDARD_EVENTS } from './meta-watch';
+import { appendScriptWithFallback, googleTagGatewayUrl } from './first-party';
 import type { SendLogKind } from './send-log';
 
 // Meta standard events: META_STANDARD_EVENTS in meta-watch.ts (reference verified
@@ -1392,10 +1393,28 @@ export class ContainerManager {
   private initializeGoogleTag(config: any): void {
     try {
       // Load Google Tag script
-      const script = document.createElement('script');
-      script.async = true;
-      script.src = `https://www.googletagmanager.com/gtag/js?id=${config.tag_id}`;
-      document.head.appendChild(script);
+      const googleSrc = `https://www.googletagmanager.com/gtag/js?id=${config.tag_id}`;
+      // google_tag_gateway: through the customer's own domain (/gtg/<ID>/?id=<ID>) when
+      // dl.js came from it, falling back once to googletagmanager.com. Off = as before.
+      const gatewaySrc = googleTagGatewayUrl(config.tag_id);
+      if (gatewaySrc) {
+        // Falls back once when the gateway errors or answers with something that is
+        // not gtag.js (no Google tag registered). Never on a timer (no double load).
+        const host = window as any;
+        const before = !!host.google_tag_manager;
+        const tagId = String(config.tag_id).trim().toUpperCase();
+        appendScriptWithFallback(gatewaySrc, googleSrc, (s) => { s.async = true; }, {
+          verify: () => {
+            const gtm = host.google_tag_manager;
+            return !!gtm && (gtm[tagId] !== undefined || !before);
+          },
+        }, document.head);
+      } else {
+        const script = document.createElement('script');
+        script.async = true;
+        script.src = googleSrc;
+        document.head.appendChild(script);
+      }
       
       // Initialize gtag
       (window as any).dataLayer = (window as any).dataLayer || [];
