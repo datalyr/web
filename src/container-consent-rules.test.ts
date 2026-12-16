@@ -157,4 +157,11 @@ describe('consent rules per destination', () => {
     expect(await manager.trackToPixels('purchase', {}, 'id')).toEqual([]);
     expect((window as any).fbq).not.toHaveBeenCalled();
   });
+  test("consent_tools: the Reddit Pixel is not loaded while the 'reddit' rule is not met (deferred for the release)", async () => {
+    respond({ reddit: { enabled: true, pixel_id: 't2_abc', events: { purchase: 'Purchase' } } });
+    manager = new ContainerManager({ workspaceId: 'ws', destinationGate: (key) => key !== 'reddit' });
+    await manager.init();
+    expect(manager.heldDestinations().deferred).toEqual(['reddit']);
+    expect(document.querySelectorAll('script[src*="redditstatic.com"]')).toHaveLength(0);
+  });
 });

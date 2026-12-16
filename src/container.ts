@@ -408,8 +408,17 @@ export interface PixelConfig {
    *  until each platform's module and its start call land; ingest names them
    *  only once that destination's gate is on. Event maps: DATALYR event name →
    *  the platform's event name, from active website rules. */
-  pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
-  reddit?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
+  /** Pinterest Tag (P18 W1, src/pixels/pinterest.ts): DATALYR event name → Conversions API event_name. */
+  pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string>; values?: string[]; currencies?: Record<string, string> };
+  reddit?: {
+    enabled: boolean;
+    pixel_id: string;
+    events?: Record<string, string>;
+    values?: string[];
+    purchases?: string[];
+    currencies?: Record<string, string>;
+    page_visit?: 'auto' | 'rule' | 'none';
+  };
   /** Present only while the Microsoft destination gate is on (ingest
    *  microsoft-pixel.js, OFF) for an active microsoft-ads connection. The UET
    *  tag lives in dl.pixels.<v>.js. */
@@ -422,7 +431,19 @@ export interface PixelConfig {
     currencies?: Record<string, string>;
   };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
-  snapchat?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
+  /** Present only for workspaces with an active Snapchat connection while the
+   *  Snap Pixel gate (ingest SNAPCHAT_BROWSER_PIXEL_ENABLED) is on. The pixel
+   *  lives in dl.pixels.<v>.js. */
+  snapchat?: {
+    enabled: boolean;
+    pixel_id: string;
+    /** DATALYR event name → the Snap event name the server sends. */
+    events?: Record<string, string>;
+    values?: string[];
+    /** DATALYR event names whose Snap event is PURCHASE. */
+    purchases?: string[];
+    currencies?: Record<string, string>;
+  };
 }
 
 export class ContainerManager {
@@ -1016,6 +1037,18 @@ export class ContainerManager {
     if (this.pixels.linkedin?.enabled === true && this.pixels.linkedin.partner_id && this.initAllowed('linkedin', only)) {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
+    // The Snap Pixel: same module, same gates; no page view on load (a mapped one carries its dedup id).
+    if (this.pixels.snapchat?.enabled === true && this.pixels.snapchat.pixel_id && this.initAllowed('snapchat', only)) {
+      this.startDestinationPixel('snapchat', this.pixels.snapchat);
+    }
+    // The Pinterest Tag: same module, same gates; pintrk('page') is its init ping.
+    if (this.pixels.pinterest?.enabled === true && this.pixels.pinterest.tag_id && this.initAllowed('pinterest', only)) {
+      this.startDestinationPixel('pinterest', this.pixels.pinterest);
+    }
+    // The Reddit Pixel (p18): same module, same gates; its own PageVisit only when ingest says 'auto'.
+    if (this.pixels.reddit?.enabled === true && this.pixels.reddit.pixel_id && this.initAllowed('reddit', only)) {
+      this.startDestinationPixel('reddit', this.pixels.reddit);
+    }
     // The Microsoft UET tag: same module, same gates; push('pageLoad') counts the page view.
     if (this.pixels.microsoft?.enabled === true && this.pixels.microsoft.tag_id && this.initAllowed('microsoft', only)) {
       this.startDestinationPixel('microsoft', this.pixels.microsoft);
@@ -1552,7 +1585,7 @@ export class ContainerManager {
     // Authorization is request-scoped, never a positive cached decision. Do not
     // execute newly returned scripts or initialize a new destination here.
     const pixels: PixelConfig = { whop: initialized.whop };
-    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'microsoft'] as const;
+    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit', 'microsoft'] as const;
     if (platforms.some(platform => initialized[platform]?.enabled === true)) {
       try {
         const data = await this.readConfiguration('pixel_forwarding');
@@ -1561,7 +1594,7 @@ export class ContainerManager {
           const prior = initialized[platform];
           const current = data?.pixels?.[platform];
           const id = platform === 'google' ? 'tag_id' : platform === 'applovin' ? 'event_key'
-            : platform === 'linkedin' ? 'partner_id' : platform === 'microsoft' ? 'tag_id' : 'pixel_id';
+            : platform === 'linkedin' ? 'partner_id' : (platform === 'pinterest' || platform === 'microsoft') ? 'tag_id' : 'pixel_id';
           if (prior?.enabled === true && current?.enabled === true
             && typeof current[id] === 'string' && current[id].length > 0
             && current[id] === (prior as any)[id]) {
@@ -1730,6 +1763,21 @@ export class ContainerManager {
       mirror('linkedin', this.trackToDestinationPixel('linkedin', pixels.linkedin, eventName, destinationProperties, eventId,
         { ids, data: destinationData }));
     }
+    // Snap: only the events ingest maps (page views too, when a rule maps one),
+    // each with client_dedup_id = the event id the server sends.
+    if (destinations && pixels?.snapchat?.enabled === true) {
+      mirror('snapchat', this.trackToDestinationPixel('snapchat', pixels.snapchat, eventName, destinationProperties, eventId,
+        { ids, data: destinationData }));
+    }
+    // Pinterest: only the events ingest maps (a page view only under a page_visit rule).
+    if (destinations && pixels?.pinterest?.enabled === true) {
+      mirror('pinterest', this.trackToDestinationPixel('pinterest', pixels.pinterest, eventName, destinationProperties, eventId,
+        { ids, data: destinationData }));
+    }
+    // Reddit: only the events ingest maps (page views only when a website PageVisit rule owns them).
+    if (destinations && pixels?.reddit?.enabled === true) {
+      mirror('reddit', this.trackToDestinationPixel('reddit', pixels.reddit, eventName, destinationProperties, eventId, { ids, data: destinationData }));
+    }
     // Microsoft: conversions only (push('pageLoad') already counted the page
     // view), each with event_id = the eventId the Conversions API sender sends.
     if (destinations && pixels?.microsoft?.enabled === true && !isPageEvent(eventName)) {
@@ -1738,7 +1786,7 @@ export class ContainerManager {
     }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
     if (this.onSendLog) for (const platform of delivered) this.countSend(platform, 'sent');
-    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'microsoft'].filter((platform) => delivered.has(platform));
+    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit', 'microsoft'].filter((platform) => delivered.has(platform));
   }
 
   /**
