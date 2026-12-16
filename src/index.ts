@@ -176,7 +176,7 @@ class Datalyr {
   private consentTools = false;
   private consentRules: Record<string, ConsentRule> = {};
   private detectedConsent: DetectedConsent = {};
-  private consentWatch: { stop: () => void; waiting: () => boolean } | null = null;
+  private consentWatch: { stop: () => void; waiting: () => boolean; pendingSources: () => string[] } | null = null;
   // browser_bot_drop (remote switch): events from an automated browser are not sent.
   private botDrop = false;
   // meta_pixel_watch (remote switch): counts other tools' Meta pixel calls (detect only).
@@ -2411,17 +2411,13 @@ class Datalyr {
     if (typeof shopifyAnalytics === 'boolean') consentSnapshot.analytics = shopifyAnalytics;
     if (typeof shopifyMarketing === 'boolean') consentSnapshot.marketing = shopifyMarketing;
     if (Object.keys(consentSnapshot).length > 0) eventData.consent = consentSnapshot;
-    // consent_tools: the banner's answer goes in its own field; `consent` above is
-    // unchanged (server senders read it). Whether senders use this is an owner decision.
+    // consent_tools: the consent answer goes in its own field; `consent` above is
+    // unchanged (server senders read it). Each purpose is the SDK's final answer
+    // by the same precedence as the destination gate (setConsent > Shopify >
+    // banner > Google consent mode). Only when a consent tool is on the page.
     if (this.consentTools) {
-      const detected: Record<string, unknown> = {};
-      for (const key of ['analytics', 'marketing'] as const) {
-        if (typeof this.detectedConsent[key] === 'boolean') detected[key] = this.detectedConsent[key];
-      }
-      if (Object.keys(detected).length > 0) {
-        if (this.detectedConsent.source) detected.source = this.detectedConsent.source;
-        eventData.consent_detected = detected;
-      }
+      const marker = this.consentDetectedField();
+      if (marker) eventData.consent_detected = marker;
     }
 
     // Create payload using snake_case only (matches backend API and production script)
@@ -2569,6 +2565,35 @@ class Datalyr {
     const needsMarketing = (rule ?? 'marketing') === 'marketing';
     if (needsMarketing && consent.marketing === undefined && this.consentWatch?.waiting() === true) return false;
     return true;
+  }
+
+  /**
+   * consent_tools event field: the final per-purpose answer and who gave it, or
+   * `{ pending: true, source }` while a banner is unanswered and nobody answered
+   * marketing. Undefined when no consent tool is on the page.
+   */
+  private consentDetectedField(): Record<string, unknown> | undefined {
+    const detected = this.detectedConsent;
+    const pending = this.consentWatch?.pendingSources() ?? [];
+    const toolAnswered = typeof detected.analytics === 'boolean' || typeof detected.marketing === 'boolean';
+    if (!toolAnswered && pending.length === 0) return undefined;
+    const effective = this.effectiveConsent();
+    if (effective.marketing === undefined && pending.length > 0) return { pending: true, source: pending.join(',') };
+    const out: Record<string, unknown> = {};
+    const sources: string[] = [];
+    for (const key of ['analytics', 'marketing'] as const) {
+      const value = effective[key];
+      if (typeof value !== 'boolean') continue;
+      out[key] = value;
+      const shopify = key === 'analytics' ? this.shopifyAnalyticsConsent() : this.shopifyMarketingConsent();
+      const explicit = !!this.consent && (typeof this.consent[key] === 'boolean'
+        || (key === 'marketing' && this.consent.sale === false));
+      const from = explicit ? 'site' : typeof shopify === 'boolean' ? 'shopify' : detected.source;
+      for (const name of (from ?? '').split(',')) if (name && !sources.includes(name)) sources.push(name);
+    }
+    if (Object.keys(out).length === 0) return undefined;
+    if (sources.length > 0) out.source = sources.join(',');
+    return out;
   }
 
   /** consent_tools: each purpose by the precedence above (undefined = nobody answered). */
