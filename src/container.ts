@@ -408,7 +408,8 @@ export interface PixelConfig {
    *  until each platform's module and its start call land; ingest names them
    *  only once that destination's gate is on. Event maps: DATALYR event name →
    *  the platform's event name, from active website rules. */
-  pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
+  /** Pinterest Tag (P18 W1, src/pixels/pinterest.ts): DATALYR event name → Conversions API event_name. */
+  pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string>; values?: string[]; currencies?: Record<string, string> };
   reddit?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
   microsoft?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
@@ -1022,6 +1023,10 @@ export class ContainerManager {
     if (this.pixels.snapchat?.enabled === true && this.pixels.snapchat.pixel_id && this.initAllowed('snapchat', only)) {
       this.startDestinationPixel('snapchat', this.pixels.snapchat);
     }
+    // The Pinterest Tag: same module, same gates; pintrk('page') is its init ping.
+    if (this.pixels.pinterest?.enabled === true && this.pixels.pinterest.tag_id && this.initAllowed('pinterest', only)) {
+      this.startDestinationPixel('pinterest', this.pixels.pinterest);
+    }
   }
 
   /** consent_tools: a destination's consent rule (no gate = met). Never throws. */
@@ -1554,7 +1559,7 @@ export class ContainerManager {
     // Authorization is request-scoped, never a positive cached decision. Do not
     // execute newly returned scripts or initialize a new destination here.
     const pixels: PixelConfig = { whop: initialized.whop };
-    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat'] as const;
+    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest'] as const;
     if (platforms.some(platform => initialized[platform]?.enabled === true)) {
       try {
         const data = await this.readConfiguration('pixel_forwarding');
@@ -1563,7 +1568,7 @@ export class ContainerManager {
           const prior = initialized[platform];
           const current = data?.pixels?.[platform];
           const id = platform === 'google' ? 'tag_id' : platform === 'applovin' ? 'event_key'
-            : platform === 'linkedin' ? 'partner_id' : 'pixel_id';
+            : platform === 'linkedin' ? 'partner_id' : platform === 'pinterest' ? 'tag_id' : 'pixel_id';
           if (prior?.enabled === true && current?.enabled === true
             && typeof current[id] === 'string' && current[id].length > 0
             && current[id] === (prior as any)[id]) {
@@ -1738,9 +1743,14 @@ export class ContainerManager {
       mirror('snapchat', this.trackToDestinationPixel('snapchat', pixels.snapchat, eventName, destinationProperties, eventId,
         { ids, data: destinationData }));
     }
+    // Pinterest: only the events ingest maps (a page view only under a page_visit rule).
+    if (destinations && pixels?.pinterest?.enabled === true) {
+      mirror('pinterest', this.trackToDestinationPixel('pinterest', pixels.pinterest, eventName, destinationProperties, eventId,
+        { ids, data: destinationData }));
+    }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
     if (this.onSendLog) for (const platform of delivered) this.countSend(platform, 'sent');
-    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat'].filter((platform) => delivered.has(platform));
+    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest'].filter((platform) => delivered.has(platform));
   }
 
   /**
