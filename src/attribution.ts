@@ -958,6 +958,17 @@ export class AttributionManager {
         : 0
     };
 
+    // The touch record's own bookkeeping is not an event property. `timestamp` is when the
+    // touch was captured (on the no-signal path above, a stored touch up to the attribution
+    // window old; on a fresh signal, ~now), and `captured_at` / `expires_at` exist only on
+    // stored records. Spread into every event they were read downstream as the event's time.
+    // The touch times stay available as first_touch_timestamp / last_touch_timestamp. Only
+    // the returned object is cleaned: dl_first_touch / dl_last_touch keep all three, which
+    // expiry depends on.
+    delete result.timestamp;
+    delete result.captured_at;
+    delete result.expires_at;
+
     // strip MARKETING-scoped signals (click IDs + ad cookies) from the event payload
     // when marketing consent is declined — analytics-scoped fields (utm_*, source/medium/
     // campaign, first/last touch, _ga/_gid) stay. Ad ENTITY ids (campaign_id/adset_id/
