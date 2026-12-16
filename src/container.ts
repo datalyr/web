@@ -410,7 +410,15 @@ export interface PixelConfig {
    *  the platform's event name, from active website rules. */
   /** Pinterest Tag (P18 W1, src/pixels/pinterest.ts): DATALYR event name → Conversions API event_name. */
   pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string>; values?: string[]; currencies?: Record<string, string> };
-  reddit?: { enabled: boolean; pixel_id: string; events?: Record<string, string> };
+  reddit?: {
+    enabled: boolean;
+    pixel_id: string;
+    events?: Record<string, string>;
+    values?: string[];
+    purchases?: string[];
+    currencies?: Record<string, string>;
+    page_visit?: 'auto' | 'rule' | 'none';
+  };
   microsoft?: { enabled: boolean; tag_id: string; events?: Record<string, string> };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
   /** Present only for workspaces with an active Snapchat connection while the
@@ -1027,6 +1035,10 @@ export class ContainerManager {
     if (this.pixels.pinterest?.enabled === true && this.pixels.pinterest.tag_id && this.initAllowed('pinterest', only)) {
       this.startDestinationPixel('pinterest', this.pixels.pinterest);
     }
+    // The Reddit Pixel (p18): same module, same gates; its own PageVisit only when ingest says 'auto'.
+    if (this.pixels.reddit?.enabled === true && this.pixels.reddit.pixel_id && this.initAllowed('reddit', only)) {
+      this.startDestinationPixel('reddit', this.pixels.reddit);
+    }
   }
 
   /** consent_tools: a destination's consent rule (no gate = met). Never throws. */
@@ -1559,7 +1571,7 @@ export class ContainerManager {
     // Authorization is request-scoped, never a positive cached decision. Do not
     // execute newly returned scripts or initialize a new destination here.
     const pixels: PixelConfig = { whop: initialized.whop };
-    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest'] as const;
+    const platforms = ['meta', 'google', 'tiktok', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit'] as const;
     if (platforms.some(platform => initialized[platform]?.enabled === true)) {
       try {
         const data = await this.readConfiguration('pixel_forwarding');
@@ -1748,9 +1760,13 @@ export class ContainerManager {
       mirror('pinterest', this.trackToDestinationPixel('pinterest', pixels.pinterest, eventName, destinationProperties, eventId,
         { ids, data: destinationData }));
     }
+    // Reddit: only the events ingest maps (page views only when a website PageVisit rule owns them).
+    if (destinations && pixels?.reddit?.enabled === true) {
+      mirror('reddit', this.trackToDestinationPixel('reddit', pixels.reddit, eventName, destinationProperties, eventId, { ids, data: destinationData }));
+    }
     if (companionDeliveries.length > 0) await Promise.all(companionDeliveries);
     if (this.onSendLog) for (const platform of delivered) this.countSend(platform, 'sent');
-    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest'].filter((platform) => delivered.has(platform));
+    return ['meta', 'google', 'tiktok', 'whop', 'applovin', 'x', 'linkedin', 'snapchat', 'pinterest', 'reddit'].filter((platform) => delivered.has(platform));
   }
 
   /**
