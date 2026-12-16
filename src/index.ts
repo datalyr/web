@@ -78,6 +78,18 @@ const IDENTIFY_FINGERPRINT_KEY = 'dl_identify_fingerprint';
 // They must not take once-per-page payload extras (the Klaviyo profile binding)
 // or count as session activity: whatever rides on them is lost.
 const INTERNAL_SIGNAL_EVENTS = new Set(['$shopify_cart']);
+
+/** Auto-captured attribution keys left off events under cleanEventProperties. Each repeats
+ *  a snake_case key the SDK still sends (first_touch_*, last_touch_*, touchpoint_count,
+ *  days_since_first_touch, referrer_host), or (landingPage/landingPath) url/path. Storage
+ *  (dl_first_touch / dl_last_touch) is untouched. */
+const CLEAN_DROPPED_ATTRIBUTION_KEYS: readonly string[] = [
+  'firstTouchSource', 'firstTouchMedium', 'firstTouchCampaign',
+  'lastTouchSource', 'lastTouchMedium', 'lastTouchCampaign',
+  'touchpointCount', 'daysSinceFirstTouch',
+  'referrerHost',
+  'landingPage', 'landingPath',
+];
 // Shopify cart watch (startShopifyCartWatch): how often the `cart` cookie is
 // read while the page is visible, and how long after a cart event the cart's
 // attributes are re-read (a widget that rewrites them does so right after).
@@ -150,6 +162,7 @@ class Datalyr {
   // then release it exactly once when consent allows tracking.
   private initialPageViewReady = false;
   private initialPageViewSent = false;
+  private hardLoadPerformanceSent = false;  // cleanEventProperties: performance rides only the first page() of this document
   private shopifyProductViewSettled = false; // maybeTrackShopifyProductView: decided for this page load
   private pageSentShopifyEvents = new Set<string>(); // view_item / search the page sent itself
   private trackingShopifyProductView = false;
@@ -241,6 +254,7 @@ class Datalyr {
       cookiePrefix: '__dl_',
       enablePerformanceTracking: true,
       enableFingerprinting: true,
+      cleanEventProperties: false,
       maxRetries: 5,
       retryDelay: 1000,
       maxOfflineQueueSize: 100,
@@ -295,7 +309,8 @@ class Datalyr {
     // is opted-out / GPC / DNT at init — the id stays in memory only (events don't send
     // anyway). shouldTrack() is computable here (config/opt-out/consent are all set above).
     this.identity = new IdentityManager({ persistNewId: this.shouldTrack(), sessionTimeout: this.config.sessionTimeout });
-    this.session = new SessionManager(this.config.sessionTimeout, this.config.debug);
+    // Read live, not copied: a later config fold (applyRemoteConfig) mutates this.config.
+    this.session = new SessionManager(this.config.sessionTimeout, this.config.debug, () => this.config.cleanEventProperties === true);
     // Only while tracking is allowed: a withdrawal / opt-out must not keep the id at rest.
     this.session.setVisitorIdProvider(() => (this.shouldTrack() ? this.identity.getPersistableAnonymousId() : null));
     this.replayDisabledAtInit = config.replay === false;
@@ -1227,10 +1242,16 @@ class Datalyr {
     }
 
     // Add performance metrics if enabled
+    // cleanEventProperties: this document's timings are sent once, on the first page() that
+    // has them; a later route-change pageview would only repeat the original document's timings.
     if (this.config.enablePerformanceTracking) {
-      const metrics = this.getPerformanceMetrics();
-      if (metrics) {
-        pageData.performance = metrics;
+      const clean = this.config.cleanEventProperties === true;
+      if (!clean || !this.hardLoadPerformanceSent) {
+        const metrics = this.getPerformanceMetrics();
+        if (metrics) {
+          pageData.performance = metrics;
+          if (clean) this.hardLoadPerformanceSent = true;
+        }
       }
     }
 
@@ -2359,6 +2380,10 @@ class Datalyr {
 
     // Add attribution data (caller wins on collisions)
     const attributionData = this.attribution.getAttributionData();
+    if (this.config.cleanEventProperties === true) {
+      // Duplicates only: each has a snake_case twin, or (landingPage/landingPath) equals url/path.
+      for (const k of CLEAN_DROPPED_ATTRIBUTION_KEYS) delete attributionData[k];
+    }
     assignMissing(eventData, attributionData);
 
     // A Klaviyo landing URL may carry the profile ID as a dedicated custom
@@ -3321,13 +3346,17 @@ class Datalyr {
         const nav = entries && entries[0] as any;
         
         if (nav) {
-          metrics.pageLoadTime = Math.round(nav.loadEventEnd);
+          const clean = this.config.cleanEventProperties === true;
+          // cleanEventProperties: loadEventEnd is 0 until the load event finishes, which is
+          // usually after the first pageview fires; leave it out rather than send 0.
+          if (!clean || nav.loadEventEnd > 0) metrics.pageLoadTime = Math.round(nav.loadEventEnd);
           metrics.domReadyTime = Math.round(nav.domContentLoadedEventEnd);
           metrics.firstByteTime = Math.round(nav.responseStart);
           metrics.dnsTime = Math.round(nav.domainLookupEnd - nav.domainLookupStart);
           metrics.tcpTime = Math.round(nav.connectEnd - nav.connectStart);
           metrics.requestTime = Math.round(nav.responseEnd - nav.requestStart);
-          metrics.timeOnPage = Math.round(performance.now());
+          // performance.now() is ms since navigation start, not time on page.
+          if (!clean) metrics.timeOnPage = Math.round(performance.now());
         }
       }
     } catch (error) {
