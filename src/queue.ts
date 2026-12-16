@@ -87,6 +87,8 @@ export class EventQueue {
   // its own storage key so a drop at unload is still reported on the next load; the stored
   // backlog itself keeps the plain-array format older scripts read.
   private droppedSinceLast = 0;
+  // browser_send_log: extra top-level batch keys (see setBatchExtra). null = none.
+  private batchExtra: (() => { send_log?: object } | undefined) | null = null;
   private DROPPED_KEY = 'dl_offline_dropped';
   // 1.9.15 (services-b-127): ids this tab delivered or dropped. The stored backlog is shared
   // by every tab of the origin, so each save merges with what is stored; these ids are left
@@ -389,7 +391,8 @@ export class EventQueue {
       events,
       batchId: generateUUID(),
       timestamp: new Date().toISOString(),
-      ...(reportedDropped > 0 ? { dropped_since_last: reportedDropped } : {})
+      ...(reportedDropped > 0 ? { dropped_since_last: reportedDropped } : {}),
+      ...this.takeBatchExtra()
     };
 
     // Get current endpoint (main or fallback)
@@ -1000,8 +1003,52 @@ export class EventQueue {
     return {
       events,
       batchId: generateUUID(),
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
+      ...this.takeBatchExtra()
     };
+  }
+
+  /**
+   * browser_send_log: a provider of extra top-level batch keys (`send_log`), asked
+   * each time a batch body is built. null = none (the body is exactly as before).
+   */
+  setBatchExtra(provider: (() => { send_log?: object } | undefined) | null): void {
+    this.batchExtra = provider;
+  }
+
+  /**
+   * browser_send_log at a terminal unload: when no batch carried the armed log
+   * (the queue was empty), beacon a body with no events and only the extra keys,
+   * through the same endpoint. Ingest must treat an event-less batch as a no-op
+   * (server draft); the body carries `workspace_id` at the top level, since it has
+   * no event to read it from. Not while disabled or inside a 429 window. Never throws.
+   */
+  beaconExtraOnly(): boolean {
+    try {
+      if (!this.enabled || !this.batchExtra || Date.now() < this.rateLimitedUntil) return false;
+      if (typeof navigator === 'undefined' || !navigator.sendBeacon) return false;
+      const extra = this.takeBatchExtra();
+      if (!extra.send_log) return false;
+      // No events to carry the workspace: `workspace_id` (the events' key) at the top
+      // level, so ingest can attribute it on the direct path too.
+      const body = {
+        events: [], batchId: generateUUID(), timestamp: new Date().toISOString(),
+        workspace_id: this.config.workspaceId, ...extra,
+      };
+      return navigator.sendBeacon(this.config.endpoint, new Blob([JSON.stringify(body)], { type: 'application/json' }));
+    } catch {
+      return false;
+    }
+  }
+
+  private takeBatchExtra(): { send_log?: object } {
+    if (!this.batchExtra) return {};
+    try {
+      const extra = this.batchExtra();
+      return extra && extra.send_log ? { send_log: extra.send_log } : {};
+    } catch {
+      return {};
+    }
   }
 
   /**

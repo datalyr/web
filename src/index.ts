@@ -15,6 +15,21 @@ import { dataEncryption } from './encryption'; // SEC-03 Fix
 import { AutoIdentifyManager } from './auto-identify';
 import { StripeSessionWatcher } from './stripe-session';
 import { applyRemoteConfig, type SdkRemoteConfig } from './config';
+import {
+  MAX_EARLY_CALLS,
+  forwardStubQueue,
+  isEarlyCallStub,
+  orderEarlyCalls,
+  readEarlyCalls,
+  replayEarlyCall,
+  type EarlyCall,
+} from './early-queue';
+import { browserBotDropRemembered, metaPixelWatchRemembered, consentToolsRemembered, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { isAutomatedBrowser } from './browser-bots';
+import { MetaPixelWatch } from './meta-watch';
+import { SendLog } from './send-log';
+import { setFirstPartySwitches } from './first-party';
+import { consentRuleMet, effectivePurpose, parseConsentRules, watchConsentTools, type ConsentPurposes, type ConsentRule, type DetectedConsent } from './consent-tools';
 import { shopifyCartId } from './shopify-cart';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
@@ -63,6 +78,18 @@ const IDENTIFY_FINGERPRINT_KEY = 'dl_identify_fingerprint';
 // They must not take once-per-page payload extras (the Klaviyo profile binding)
 // or count as session activity: whatever rides on them is lost.
 const INTERNAL_SIGNAL_EVENTS = new Set(['$shopify_cart']);
+
+/** Auto-captured attribution keys left off events under cleanEventProperties. Each repeats
+ *  a snake_case key the SDK still sends (first_touch_*, last_touch_*, touchpoint_count,
+ *  days_since_first_touch, referrer_host), or (landingPage/landingPath) url/path. Storage
+ *  (dl_first_touch / dl_last_touch) is untouched. */
+const CLEAN_DROPPED_ATTRIBUTION_KEYS: readonly string[] = [
+  'firstTouchSource', 'firstTouchMedium', 'firstTouchCampaign',
+  'lastTouchSource', 'lastTouchMedium', 'lastTouchCampaign',
+  'touchpointCount', 'daysSinceFirstTouch',
+  'referrerHost',
+  'landingPage', 'landingPath',
+];
 // Shopify cart watch (startShopifyCartWatch): how often the `cart` cookie is
 // read while the page is visible, and how long after a cart event the cart's
 // attributes are re-read (a widget that rewrites them does so right after).
@@ -72,6 +99,10 @@ const SHOPIFY_CART_EVENTS = new Set(['add_to_cart', 'product_added', 'cart_updat
 
 // Replaced from package.json at build time (rollup.config.js injectSdkVersion).
 const SDK_VERSION = '__SDK_VERSION__';
+
+// Early-call queue: calls of a destroyed, never-initialised instance, waiting for
+// the next createDatalyrInstance() (see destroy()).
+let orphanedEarlyCalls: EarlyCall[] | null = null;
 
 class Datalyr {
   private config!: DatalyrConfig;
@@ -131,6 +162,7 @@ class Datalyr {
   // then release it exactly once when consent allows tracking.
   private initialPageViewReady = false;
   private initialPageViewSent = false;
+  private hardLoadPerformanceSent = false;  // cleanEventProperties: performance rides only the first page() of this document
   private shopifyProductViewSettled = false; // maybeTrackShopifyProductView: decided for this page load
   private pageSentShopifyEvents = new Set<string>(); // view_item / search the page sent itself
   private trackingShopifyProductView = false;
@@ -147,6 +179,23 @@ class Datalyr {
   private containerReady?: Promise<void>;
   // FIXED (ISSUE-01): Async initialization promise to prevent race conditions
   private initializationPromise: Promise<void> | null = null;
+  // Early-call queue (see early-queue.ts): calls the page queued on the inline
+  // stub before this script loaded. null = no stub on the page (nothing to do).
+  private earlyCalls: EarlyCall[] | null = null;
+  // extra_link_signals (remote switch): more click ids and platform cookies.
+  private extraLinkSignals = false;
+  // consent_tools (remote switch): consent read from the page's consent banner
+  // (consent-tools.ts), held in memory only, below setConsent() and Shopify.
+  private consentTools = false;
+  private consentRules: Record<string, ConsentRule> = {};
+  private detectedConsent: DetectedConsent = {};
+  private consentWatch: { stop: () => void; waiting: () => boolean; pendingSources: () => string[] } | null = null;
+  // browser_bot_drop (remote switch): events from an automated browser are not sent.
+  private botDrop = false;
+  // meta_pixel_watch (remote switch): counts other tools' Meta pixel calls (detect only).
+  private metaWatch: MetaPixelWatch | null = null;
+  // browser_send_log (remote switch): per-destination counts for this page (send-log.ts).
+  private sendLog: SendLog | null = null;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured (Issue #14)
@@ -205,6 +254,7 @@ class Datalyr {
       cookiePrefix: '__dl_',
       enablePerformanceTracking: true,
       enableFingerprinting: true,
+      cleanEventProperties: false,
       maxRetries: 5,
       retryDelay: 1000,
       maxOfflineQueueSize: 100,
@@ -238,6 +288,11 @@ class Datalyr {
     // Check opt-out AFTER cookies configured (Issue #14)
     this.optedOut = this.cookies.get('__dl_opt_out') === 'true';
 
+    // Early-call queue: consent the page queued before this script loaded is
+    // recorded first (setConsent before init only persists it), so the read
+    // below gates tracking from the very first event.
+    this.replayEarlyConsent();
+
     // Load persisted consent so shouldTrack()/container gating honor it from the
     // first event (setConsent persists it; see optOut for the enforcement on opt-out).
     this.consent = storage.get('dl_consent', null);
@@ -254,7 +309,8 @@ class Datalyr {
     // is opted-out / GPC / DNT at init — the id stays in memory only (events don't send
     // anyway). shouldTrack() is computable here (config/opt-out/consent are all set above).
     this.identity = new IdentityManager({ persistNewId: this.shouldTrack(), sessionTimeout: this.config.sessionTimeout });
-    this.session = new SessionManager(this.config.sessionTimeout, this.config.debug);
+    // Read live, not copied: a later config fold (applyRemoteConfig) mutates this.config.
+    this.session = new SessionManager(this.config.sessionTimeout, this.config.debug, () => this.config.cleanEventProperties === true);
     // Only while tracking is allowed: a withdrawal / opt-out must not keep the id at rest.
     this.session.setVisitorIdProvider(() => (this.shouldTrack() ? this.identity.getPersistableAnonymousId() : null));
     this.replayDisabledAtInit = config.replay === false;
@@ -267,6 +323,20 @@ class Datalyr {
       // FX-126 verify N3: a signed Klaviyo token never crosses into a new session.
       this.attribution?.bindKlaviyoSessionToken(sessionId);
     });
+    // extra_link_signals remembered from a recent config (fast-pageview.ts store, 12 h),
+    // so the landing capture below already sees it; the arriving config then decides.
+    this.extraLinkSignals = extraLinkSignalsRemembered(this.config.workspaceId);
+    // consent_tools remembered from a recent config (same store): read the banner
+    // before the queue gate below and before any first page view.
+    if (consentToolsRemembered(this.config.workspaceId)) this.setConsentTools(true, undefined);
+    // browser_bot_drop / meta_pixel_watch remembered (same store): in force for the first page view.
+    // Remembered so the check (local: webdriver / user agent) is in force before the
+    // config arrives; no pixel (X's twq config page view included) loads before
+    // the config anyway. Not covered: the very first load before the switch was
+    // ever seen on this browser (nothing remembered yet) sends as today until the
+    // config arrives; pixel loads still wait for that config, which sets the switch.
+    this.botDrop = browserBotDropRemembered(this.config.workspaceId);
+    if (metaPixelWatchRemembered(this.config.workspaceId)) this.setMetaPixelWatch(true);
     this.attribution = new AttributionManager({
       attributionWindow: this.config.attributionWindow,
       trackedParams: this.config.trackedParams,
@@ -274,6 +344,8 @@ class Datalyr {
       // default (no consent signal) so behavior is unchanged for the common case; false only on
       // an explicit decline (Shopify marketing:false / setConsent marketing|sale=false).
       marketingAllowed: () => this.consentAllowsMarketing(),
+      // extra_link_signals switch: on once a /container-scripts config said exactly true.
+      extraLinkSignals: () => this.extraLinkSignals,
       // Bypass our SPA wrapper when removing the one-time profile parameter,
       // otherwise the privacy cleanup itself would manufacture a pageview.
       replaceVisibleUrl: (url: string) => {
@@ -330,6 +402,69 @@ class Datalyr {
 
     this.initialized = true;
     this.log('SDK initialized');
+
+    // Early-call queue: the rest of the queued calls (opt-out / opt-in, then every
+    // other call in the order it was made). Runs before the first await of
+    // initializeAsync resolves, so a queued opt-out still stops the first page view.
+    this.replayEarlyCalls();
+  }
+
+  /** Queued setConsent calls, applied before init() reads the stored consent. */
+  private replayEarlyConsent(): void {
+    if (!this.earlyCalls) return;
+    try {
+      // The last queued optOut / optIn decides, applied here (flag + cookie) BEFORE
+      // initializeAsync() runs, so an opted-out visitor's landing capture never writes
+      // _fbp / _fbc or first/last touch. optOut() itself still runs after init (purge).
+      let optedOut: boolean | null = null;
+      for (const call of this.earlyCalls) {
+        if (call.method === 'setConsent') replayEarlyCall(this, call);
+        else if (call.method === 'optOut') optedOut = true;
+        else if (call.method === 'optIn') optedOut = false;
+      }
+      if (optedOut !== null) {
+        this.optedOut = optedOut;
+        this.cookies.set('__dl_opt_out', optedOut ? 'true' : 'false', this.config.cookieExpires);
+      }
+    } catch {
+      // never blocks init
+    }
+  }
+
+  /** Every other queued call, in the documented order; the queue is then empty. */
+  private replayEarlyCalls(): void {
+    const calls = this.earlyCalls;
+    if (!calls) return;
+    this.earlyCalls = [];
+    try {
+      for (const call of orderEarlyCalls(calls)) {
+        if (call.method === 'setConsent') continue; // applied in replayEarlyConsent
+        replayEarlyCall(this, call);
+      }
+      this.log(`Replayed ${calls.length} early call(s)`);
+    } catch {
+      // never blocks init
+    }
+  }
+
+  /**
+   * A call pushed onto the stub's queue after this instance took it over: kept
+   * until init() (same cap) or, once initialised, made at once.
+   */
+  protected receiveEarlyCall(call: EarlyCall): void {
+    if (this.initialized) {
+      if (call.method === 'init') return;
+      replayEarlyCall(this, call);
+      return;
+    }
+    if (!this.earlyCalls) this.earlyCalls = [];
+    if (this.earlyCalls.length >= MAX_EARLY_CALLS) return;
+    if (call.method === 'init') {
+      this.earlyCalls.push(call);
+      return;
+    }
+    if (orderEarlyCalls([call]).length === 0) return; // unknown method: dropped
+    this.earlyCalls.push(call);
   }
 
   /**
@@ -411,6 +546,9 @@ class Datalyr {
         const containerReady = this.startContainer();
         this.containerGateReached = true;
         if (containerReady) {
+          // fast_first_pageview (remembered from an earlier load): the page view
+          // goes now instead of after the config fetch. Off = no change.
+          this.tryFastFirstPageView();
           await containerReady;
 
           // Checkout Champ thank-you/upsell page: co-fire the browser Meta Pixel
@@ -553,7 +691,7 @@ class Datalyr {
   /** startContainer() would start a container now (it has not started on this page). */
   private containerAboutToStart(): boolean {
     return !this.containerStarted && this.containerGateReached && this.config.enableContainer !== false
-      && this.config.privacyMode !== 'strict' && this.consentAllowsMarketing();
+      && this.config.privacyMode !== 'strict' && this.consentAllowsMarketing(false);
   }
 
   /**
@@ -644,7 +782,9 @@ class Datalyr {
   private startContainer(): Promise<void> | undefined {
     if (this.containerStarted) return this.containerReady;
     if (this.config.enableContainer === false || this.config.privacyMode === 'strict') return undefined;
-    if (!this.shouldTrack() || !this.consentAllowsMarketing()) return undefined;
+    // Base gates only: with consent_tools on, a detected banner answer gates each
+    // destination inside the container (held until granted), not the container.
+    if (!this.shouldTrack(false) || !this.consentAllowsMarketing(false)) return undefined;
     this.containerStarted = true;
     this.container = new ContainerManager({
       workspaceId: this.config.workspaceId,
@@ -652,7 +792,15 @@ class Datalyr {
       debug: this.config.debug,
       platform: this.config.platform,
       sdkVersion: SDK_VERSION,
-      canForward: () => this.shouldTrack() && this.consentAllowsMarketing() && this.config.privacyMode !== 'strict',
+      canForward: () => this.shouldTrack(false) && this.consentAllowsMarketing(false) && this.config.privacyMode !== 'strict',
+      // browser_send_log: per-destination counts (no-op while the switch is off).
+      onSendLog: (destination, kind, n) => this.sendLog?.count(destination, kind, n),
+      // browser_bot_drop: pixels load but send no page view or event for a dropped bot.
+      droppedBot: () => this.botDrop && isAutomatedBrowser(),
+      // consent_tools: each destination's rule (consent_rules) against the effective consent. Off = always met.
+      // A supported banner on the page that has not answered yet: marketing is
+      // not met until it answers (bounded by the poll cap). Includes custom scripts.
+      destinationGate: (destination: string) => this.consentToolsGate(destination),
       // Fold the dashboard config in the moment the container reads it, BEFORE
       // any pixel loads: canForward above then already sees a dashboard
       // privacyMode 'strict' / respectDoNotTrack / respectGlobalPrivacyControl.
@@ -660,6 +808,16 @@ class Datalyr {
       // consent resolved) gets: initializeAsync's applyRemoteConfig has run by then.
       onRemoteConfig: (remote) => {
         applyRemoteConfig(this.config, remote, this.explicitConfigKeys);
+        rememberFastFirstPageView(this.config.workspaceId, remote);
+        this.extraLinkSignals = remote?.extra_link_signals === true;
+        this.setConsentTools(remote?.consent_tools === true, remote?.consent_rules);
+        this.botDrop = remote?.browser_bot_drop === true;
+        this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
+        this.setBrowserSendLog(remote?.browser_send_log === true);
+        // first_party_modules / google_tag_gateway: decided before any module or gtag.js loads.
+        setFirstPartySwitches(remote);
+        // Switch on now but not at the landing capture: add the landing URL's ids to this visit.
+        if (this.extraLinkSignals && this.shouldTrack()) this.attribution?.applyLateExtraLinkSignals();
         if (this.config.privacyMode === 'strict') this.config.autoIdentify = false;
         this.syncKlaviyoSessionToken(remote ?? undefined);
         // A container started late (Shopify consent) delivers replay only here.
@@ -708,6 +866,11 @@ class Datalyr {
       return;
     }
     if (!this.shouldTrack()) return;
+    // browser_bot_drop: an automated browser (webdriver, headless, known crawler) sends nothing.
+    if (this.botDrop && isAutomatedBrowser()) {
+      this.sendLog?.count('datalyr', 'filtered');
+      return;
+    }
 
     try {
       // PRIVACY: Heavy fingerprinting removed - using minimal fingerprinting only
@@ -737,6 +900,7 @@ class Datalyr {
 
       // Queue event
       this.queue.enqueue(payload);
+      this.sendLog?.count('datalyr', 'sent');
 
       // Session replay: the event name and money/product ids only (no other properties).
       this.replay?.event('track', replayTrackPayload(eventName, properties));
@@ -1083,10 +1247,16 @@ class Datalyr {
     }
 
     // Add performance metrics if enabled
+    // cleanEventProperties: this document's timings are sent once, on the first page() that
+    // has them; a later route-change pageview would only repeat the original document's timings.
     if (this.config.enablePerformanceTracking) {
-      const metrics = this.getPerformanceMetrics();
-      if (metrics) {
-        pageData.performance = metrics;
+      const clean = this.config.cleanEventProperties === true;
+      if (!clean || !this.hardLoadPerformanceSent) {
+        const metrics = this.getPerformanceMetrics();
+        if (metrics) {
+          pageData.performance = metrics;
+          if (clean) this.hardLoadPerformanceSent = true;
+        }
       }
     }
 
@@ -1437,6 +1607,10 @@ class Datalyr {
     storage.remove('dl_first_touch');
     storage.remove('dl_last_touch');
     this.attribution?.forgetSeenTwclid();
+    // The server-set visitor cookie (__dl_vid_s) is a 400-day tracking id; an
+    // opted-out visitor must not keep it. No write when it is absent. The
+    // script's own __dl_visitor_id is kept, as before.
+    this.identity.clearServerVisitorCookie();
     this.log('User opted out');
   }
 
@@ -1501,26 +1675,7 @@ class Datalyr {
       // to storage AFTER withdrawal (PII newly written at rest → GDPR/consent-audit failure
       // on non-Shopify CMP installs). Destroy it and purge PII at rest. (Auto-identify
       // resumes on the next page load if consent is re-granted, matching optOut/optIn.)
-      this.autoIdentify?.destroy();
-      this.autoIdentify = undefined;
-      this.autoIdentifyStopped = true;
-      this.userProperties = {};
-      // D02: see optOut() — the in-flight encrypted hydration has to be
-      // invalidated too, or it restores the user we just purged.
-      this.identity.invalidateIdentity();
-      storage.remove('dl_user_traits');
-      // see optOut() — the plaintext id must go too.
-      storage.remove('dl_user_id');
-      storage.remove('dl_user_id_pii');
-      storage.remove('dl_user_id_kind');
-      storage.remove(IDENTIFY_FINGERPRINT_KEY);
-      storage.remove('dl_auto_identified_email');
-      storage.remove('dl_journey');
-      // see optOut() — withdrawn analytics consent must not leave 90-day
-      // marketing attribution at rest either.
-      storage.remove('dl_first_touch');
-      storage.remove('dl_last_touch');
-      this.attribution?.forgetSeenTwclid();
+      this.purgeAfterAnalyticsWithdrawal();
     } else {
       // (P3): grant → persist the in-memory anon id now (see onShopifyConsentChanged).
       this.identity.enablePersistence();
@@ -1533,7 +1688,7 @@ class Datalyr {
     // prevent them from being initialized on the next page load. NOTE: an
     // already-injected pixel global (fbq/gtag/ttq) keeps running in the page — we
     // can't fully unload a third-party script mid-session; full removal is on reload.
-    if (!this.consentAllowsMarketing() && this.container) {
+    if (!this.consentAllowsMarketing(false) && this.container) {
       this.container.cleanupAllIframes();
       this.container = undefined;
     }
@@ -1545,7 +1700,39 @@ class Datalyr {
       this.attribution?.forgetSeenTwclid();
     }
 
+    // consent_tools: an explicit answer may meet a held destination's rule.
+    if (this.consentTools) void this.container?.releaseHeldDestinations();
+
     this.log('Consent updated:', consent);
+  }
+
+  /**
+   * Analytics consent withdrawn (setConsent, or a consent banner under
+   * consent_tools): stop auto-identify and purge identity and attribution at rest.
+   */
+  private purgeAfterAnalyticsWithdrawal(): void {
+    this.autoIdentify?.destroy();
+    this.autoIdentify = undefined;
+    this.autoIdentifyStopped = true;
+    this.userProperties = {};
+    // D02: see optOut() — the in-flight encrypted hydration has to be
+    // invalidated too, or it restores the user we just purged.
+    this.identity.invalidateIdentity();
+    storage.remove('dl_user_traits');
+    // see optOut() — the plaintext id must go too.
+    storage.remove('dl_user_id');
+    storage.remove('dl_user_id_pii');
+    storage.remove('dl_user_id_kind');
+    storage.remove(IDENTIFY_FINGERPRINT_KEY);
+    storage.remove('dl_auto_identified_email');
+    storage.remove('dl_journey');
+    // see optOut() — withdrawn analytics consent must not leave 90-day
+    // marketing attribution at rest either.
+    storage.remove('dl_first_touch');
+    storage.remove('dl_last_touch');
+    this.attribution?.forgetSeenTwclid();
+    // see optOut() — the server-set visitor cookie goes too.
+    this.identity.clearServerVisitorCookie();
   }
 
   /**
@@ -2212,6 +2399,10 @@ class Datalyr {
 
     // Add attribution data (caller wins on collisions)
     const attributionData = this.attribution.getAttributionData();
+    if (this.config.cleanEventProperties === true) {
+      // Duplicates only: each has a snake_case twin, or (landingPage/landingPath) equals url/path.
+      for (const k of CLEAN_DROPPED_ATTRIBUTION_KEYS) delete attributionData[k];
+    }
     assignMissing(eventData, attributionData);
 
     // A Klaviyo landing URL may carry the profile ID as a dedicated custom
@@ -2279,6 +2470,14 @@ class Datalyr {
     if (typeof shopifyAnalytics === 'boolean') consentSnapshot.analytics = shopifyAnalytics;
     if (typeof shopifyMarketing === 'boolean') consentSnapshot.marketing = shopifyMarketing;
     if (Object.keys(consentSnapshot).length > 0) eventData.consent = consentSnapshot;
+    // consent_tools: the consent answer goes in its own field; `consent` above is
+    // unchanged (server senders read it). Each purpose is the SDK's final answer
+    // by the same precedence as the destination gate (setConsent > Shopify >
+    // banner > Google consent mode). Only when a consent tool is on the page.
+    if (this.consentTools) {
+      const marker = this.consentDetectedField();
+      if (marker) eventData.consent_detected = marker;
+    }
 
     // Create payload using snake_case only (matches backend API and production script)
     const identityFields = this.identity.getIdentityFields();
@@ -2332,7 +2531,7 @@ class Datalyr {
   /**
    * Check if we should track
    */
-  private shouldTrack(): boolean {
+  private shouldTrack(includeDetected = true): boolean {
     // Check opt-out
     if (this.optedOut) {
       return false;
@@ -2349,6 +2548,12 @@ class Datalyr {
     // script loaded off-Shopify) → fall through. A detected Shopify storefront
     // fails closed while the asynchronous Customer Privacy API is unresolved.
     if (this.shopifyAnalyticsConsent() === false) {
+      return false;
+    }
+
+    // consent_tools: the page's consent banner, when neither setConsent() nor
+    // Shopify answered for analytics. Off = never.
+    if (includeDetected && this.detectedDenies('analytics')) {
       return false;
     }
 
@@ -2370,7 +2575,7 @@ class Datalyr {
    * (CCPA "do not sell") consent via setConsent() blocks loading the Meta/Google/TikTok
    * pixels (which share data). No consent set = allowed (default).
    */
-  private consentAllowsMarketing(): boolean {
+  private consentAllowsMarketing(includeDetected = true): boolean {
     // Shopify Customer Privacy (9.A.1): a declined native banner blocks marketing use
     // (pixel loads, click-id/email forwarding) even with no setConsent() call.
     // null = no signal → defer to the setConsent-based policy below, unchanged.
@@ -2382,7 +2587,212 @@ class Datalyr {
     if (this.shopifyMarketingConsent() === false) {
       return false;
     }
+    // consent_tools: the page's consent banner, below setConsent() and Shopify. Off = never.
+    if (includeDetected && this.detectedDenies('marketing')) {
+      return false;
+    }
     return !this.consent || (this.consent.marketing !== false && this.consent.sale !== false);
+  }
+
+  /**
+   * consent_tools precedence, per purpose: an explicit setConsent() answer from
+   * the site > Shopify Customer Privacy > a detected consent tool > default
+   * (no answer = allowed). True only when the detected tool is what decides and
+   * it says no. Off = always false.
+   */
+  private detectedDenies(key: 'analytics' | 'marketing'): boolean {
+    if (!this.consentTools || this.detectedConsent[key] !== false) return false;
+    if (this.consent) {
+      if (typeof this.consent[key] === 'boolean') return false;
+      if (key === 'marketing' && this.consent.sale === false) return false;
+    }
+    const shopify = key === 'analytics' ? this.shopifyAnalyticsConsent() : this.shopifyMarketingConsent();
+    return typeof shopify !== 'boolean';
+  }
+
+  /**
+   * consent_tools destination gate: the destination's rule against the effective
+   * consent; while a supported banner is on the page but has not answered (and
+   * nobody else answered marketing), rules that need marketing are not met.
+   * Off = always met.
+   */
+  private consentToolsGate(destination: string): boolean {
+    if (!this.consentTools) return true;
+    const rule = this.consentRules[destination];
+    const consent = this.effectiveConsent();
+    if (!consentRuleMet(rule, consent)) return false;
+    const needsMarketing = (rule ?? 'marketing') === 'marketing';
+    if (needsMarketing && consent.marketing === undefined && this.consentWatch?.waiting() === true) return false;
+    return true;
+  }
+
+  /**
+   * consent_tools event field: the final per-purpose answer and who gave it, or
+   * `{ pending: true, source }` while a banner is unanswered and nobody answered
+   * marketing. Undefined when no consent tool is on the page.
+   */
+  private consentDetectedField(): Record<string, unknown> | undefined {
+    const detected = this.detectedConsent;
+    const pending = this.consentWatch?.pendingSources() ?? [];
+    const toolAnswered = typeof detected.analytics === 'boolean' || typeof detected.marketing === 'boolean';
+    if (!toolAnswered && pending.length === 0) return undefined;
+    const effective = this.effectiveConsent();
+    if (effective.marketing === undefined && pending.length > 0) return { pending: true, source: pending.join(',') };
+    const out: Record<string, unknown> = {};
+    const sources: string[] = [];
+    for (const key of ['analytics', 'marketing'] as const) {
+      const value = effective[key];
+      if (typeof value !== 'boolean') continue;
+      out[key] = value;
+      const shopify = key === 'analytics' ? this.shopifyAnalyticsConsent() : this.shopifyMarketingConsent();
+      const explicit = !!this.consent && (typeof this.consent[key] === 'boolean'
+        || (key === 'marketing' && this.consent.sale === false));
+      const from = explicit ? 'site' : typeof shopify === 'boolean' ? 'shopify' : detected.source;
+      for (const name of (from ?? '').split(',')) if (name && !sources.includes(name)) sources.push(name);
+    }
+    if (Object.keys(out).length === 0) return undefined;
+    if (sources.length > 0) out.source = sources.join(',');
+    return out;
+  }
+
+  /** consent_tools: each purpose by the precedence above (undefined = nobody answered). */
+  private effectiveConsent(): ConsentPurposes {
+    const detected = this.consentTools ? this.detectedConsent : {};
+    return {
+      analytics: effectivePurpose(this.consent, this.shopifyAnalyticsConsent(), detected, 'analytics'),
+      marketing: effectivePurpose(this.consent, this.shopifyMarketingConsent(), detected, 'marketing'),
+    };
+  }
+
+  /**
+   * Turn consent_tools on or off (config arrival, or remembered at init). On:
+   * watch the page's banners; the first read is applied without side effects
+   * (it is part of starting), later changes go through onDetectedConsentChanged.
+   */
+  private setConsentTools(on: boolean, rules: unknown): void {
+    try {
+      this.consentRules = on ? parseConsentRules(rules) : {};
+      if (on === this.consentTools) return;
+      this.consentTools = on;
+      if (on) {
+        let starting = true;
+        this.consentWatch = watchConsentTools((consent) => {
+          this.detectedConsent = consent;
+          if (!starting) this.onDetectedConsentChanged();
+        }, {
+          // 30 minutes with a banner still unanswered: drop what was held; destinations stay held.
+          onCapWhileWaiting: () => this.container?.dropHeldEvents(),
+        });
+        starting = false;
+        if (this.initialized && this.queue && !this.shouldTrack()) {
+          this.queue.setEnabled(false);
+          // Switched on after start with the banner already withdrawn: same purge as setConsent().
+          if (this.detectedDenies('analytics')) {
+            this.queue.clear();
+            this.queue.clearOffline();
+            this.purgeAfterAnalyticsWithdrawal();
+          }
+        }
+      } else {
+        this.consentWatch?.stop();
+        this.consentWatch = null;
+        // Held pixel events are dropped, never released: they were captured under the banner's rules.
+        this.container?.dropHeldEvents();
+        const had = Object.keys(this.detectedConsent).length > 0;
+        this.detectedConsent = {};
+        if (had) this.onDetectedConsentChanged();
+        else void this.container?.releaseHeldDestinations();
+      }
+    } catch (error) {
+      this.log('Consent tools skipped:', error);
+    }
+  }
+
+  /** meta_pixel_watch on / off. Detect only: never blocks or alters a call. */
+  private setMetaPixelWatch(on: boolean): void {
+    try {
+      if (on && !this.metaWatch) {
+        this.metaWatch = new MetaPixelWatch();
+        this.metaWatch.start();
+      } else if (!on && this.metaWatch) {
+        this.metaWatch.stop();
+        this.metaWatch = null;
+      }
+    } catch (error) {
+      this.log('Meta pixel watch skipped:', error);
+    }
+  }
+
+  /** browser_send_log on / off: counts ride once per page on a batch body as `send_log`. */
+  private setBrowserSendLog(on: boolean): void {
+    if (on && !this.sendLog) {
+      this.sendLog = new SendLog(() => this.metaWatch?.snapshot() ?? {});
+      this.queue?.setBatchExtra(() => {
+        const log = this.sendLog?.take();
+        return log ? { send_log: log } : undefined;
+      });
+    } else if (!on && this.sendLog) {
+      this.sendLog = null;
+      this.queue?.setBatchExtra(null);
+    }
+  }
+
+  /**
+   * meta_pixel_watch: Meta pixel calls other tools on this page made, per Meta
+   * event name (empty while the switch is off). Detect only.
+   */
+  getMetaPixelWatch(): Record<string, number> {
+    return this.metaWatch?.snapshot() ?? {};
+  }
+
+  /**
+   * The detected consent changed (banner answer, or the switch turned off).
+   * Same steps as a Shopify consent change: grant starts what was held (queue,
+   * landing page view, container, auto-identify, held destinations); a denial
+   * stops and clears the queue, email capture and link decoration. The
+   * container itself is not torn down: its destinations are held per rule.
+   */
+  private onDetectedConsentChanged(): void {
+    if (!this.initialized) return;
+    try {
+      const allowed = this.shouldTrack();
+      this.queue.setEnabled(allowed);
+      if (allowed) this.identity.enablePersistence();
+      this.session.refreshStoredRecord();
+      if (allowed && this.initialPageViewReady) this.startLateTrackedFeatures();
+      this.syncInAppHandoff();
+      this.syncReplay();
+      if (allowed) {
+        const containerReady = this.containerGateReached ? this.startContainer() : undefined;
+        if (containerReady) {
+          void containerReady.then(() => {
+            this.startLateTrackedFeatures();
+            this.trackInitialPageViewOnce();
+          });
+        } else {
+          this.trackInitialPageViewOnce();
+        }
+      } else {
+        this.queue.clear();
+        this.queue.clearOffline();
+        // The banner withdrew analytics: the same purge as a setConsent() withdrawal.
+        if (this.detectedDenies('analytics')) this.purgeAfterAnalyticsWithdrawal();
+      }
+      const marketing = this.consentAllowsMarketing();
+      if ((!allowed || !marketing) && this.autoIdentify) {
+        this.autoIdentify.destroy();
+        this.autoIdentify = undefined;
+        this.autoIdentifyStopped = true;
+      }
+      if (!marketing) {
+        this.disposeMarketingLinkDecorators();
+        this.attribution?.forgetSeenTwclid();
+      }
+      void this.container?.releaseHeldDestinations();
+      this.log('Detected consent changed:', this.detectedConsent);
+    } catch (error) {
+      this.log('Detected consent change failed:', error);
+    }
   }
 
   /**
@@ -2707,6 +3117,8 @@ class Datalyr {
       // before the decline can't drain if consent is later re-granted.
       this.queue.clear();
       this.queue.clearOffline();
+      // see optOut() — the server-set visitor cookie goes too.
+      this.identity.clearServerVisitorCookie();
     }
 
     const marketingBlocked = this.shopifyMarketingConsent() === false;
@@ -2720,7 +3132,7 @@ class Datalyr {
 
     // Same caveat as setConsent(): an already-injected pixel global (fbq/gtag/ttq)
     // keeps running in the page; full removal is on reload.
-    if (!this.consentAllowsMarketing() && this.container) {
+    if (!this.consentAllowsMarketing(false) && this.container) {
       this.container.cleanupAllIframes();
       this.container = undefined;
     }
@@ -2739,6 +3151,7 @@ class Datalyr {
     }
 
     this.maybeTrackShopifyProductView();
+    if (this.consentTools) void this.container?.releaseHeldDestinations();
 
     this.log('Shopify consent collected — analytics allowed:', allowed, '— marketing blocked:', marketingBlocked);
   }
@@ -2749,6 +3162,45 @@ class Datalyr {
       return (window as any).Shopify?.designMode === true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * fast_first_pageview: send the landing page view before the /container-scripts
+   * fetch answers, only when the switch was on in a recent config for this
+   * workspace (fast-pageview.ts) and the answer cannot change any gate:
+   * tracking allowed now (opt-out, consent, DNT/GPC as configured), not a
+   * Shopify storefront (its consent wait and product view keep the old path),
+   * privacy mode not strict, and no DNT/GPC signal whose handling only the
+   * dashboard config decides. Marks the page view sent, so the normal release
+   * after the fetch does not send a second one. Pixels still get it once the
+   * container is ready (trackToPixels waits for the container's init).
+   * A known user id is attached: the stored (encrypted) id is hydrated before this
+   * point. Auto-identify cannot run first: whether it runs is dashboard config
+   * that arrives with the fetch this skips, so an email it captures later rides on
+   * the following events, not on this page view.
+   */
+  private tryFastFirstPageView(): void {
+    try {
+      if (this.initialPageViewSent || !this.initialized || !this.config.trackPageViews) return;
+      if (!fastFirstPageViewRemembered(this.config.workspaceId)) return;
+      if (this.config.privacyMode === 'strict' || this.isShopifyStorefront()) return;
+      // A DNT / GPC signal whose handling the dashboard decides: early only when the
+      // remembered dashboard policy says it is NOT honoured; GPC (honoured by
+      // default, so shouldTrack() below already holds it) keeps the old wait.
+      const policy = rememberedPrivacyPolicy(this.config.workspaceId);
+      if (isDoNotTrackEnabled() && !this.explicitConfigKeys.has('respectDoNotTrack')
+        && policy?.respectDoNotTrack !== false) return;
+      if (isGlobalPrivacyControlEnabled() && !this.explicitConfigKeys.has('respectGlobalPrivacyControl')) return;
+      if (!this.shouldTrack()) return;
+      // consent_tools: no early page view until someone (site, Shopify or the banner) answered for analytics.
+      if (this.consentTools && this.effectiveConsent().analytics === undefined) return;
+      this.captureLandingAttribution();
+      this.initialPageViewSent = true;
+      this.page();
+      this.log('First page view sent before the config fetch (fast_first_pageview)');
+    } catch (error) {
+      this.log('Fast first page view skipped:', error);
     }
   }
 
@@ -2899,11 +3351,12 @@ class Datalyr {
     // non-terminal path (response-checked fetch drain that never erases the backlog).
     // The Shopify cart report goes first so the flush carries it (leaving for
     // checkout is when a widget-created cart is last seen).
-    this.unloadHandler = () => { this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.queue.forceFlush(true); };
+    this.unloadHandler = () => { this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.sendLog?.arm(); this.queue.forceFlush(true); if (this.sendLog) this.queue.beaconExtraOnly(); };
     this.visibilityHandler = () => {
       if (document.visibilityState === 'hidden') {
         this.sendPendingShopifyView();
         this.reportShopifyCartFromCookie();
+        this.sendLog?.arm();
         this.queue.forceFlush(false);
       }
     };
@@ -2929,13 +3382,17 @@ class Datalyr {
         const nav = entries && entries[0] as any;
         
         if (nav) {
-          metrics.pageLoadTime = Math.round(nav.loadEventEnd);
+          const clean = this.config.cleanEventProperties === true;
+          // cleanEventProperties: loadEventEnd is 0 until the load event finishes, which is
+          // usually after the first pageview fires; leave it out rather than send 0.
+          if (!clean || nav.loadEventEnd > 0) metrics.pageLoadTime = Math.round(nav.loadEventEnd);
           metrics.domReadyTime = Math.round(nav.domContentLoadedEventEnd);
           metrics.firstByteTime = Math.round(nav.responseStart);
           metrics.dnsTime = Math.round(nav.domainLookupEnd - nav.domainLookupStart);
           metrics.tcpTime = Math.round(nav.connectEnd - nav.connectStart);
           metrics.requestTime = Math.round(nav.responseEnd - nav.requestStart);
-          metrics.timeOnPage = Math.round(performance.now());
+          // performance.now() is ms since navigation start, not time on page.
+          if (!clean) metrics.timeOnPage = Math.round(performance.now());
         }
       }
     } catch (error) {
@@ -3025,6 +3482,12 @@ class Datalyr {
    * Destroy the SDK instance and cleanup resources
    */
   destroy(): void {
+    // Early-call queue: the script-tag bootstrap destroys an instance whose init()
+    // failed and creates a fresh one; calls not yet replayed move to that instance.
+    if (!this.initialized && this.earlyCalls && this.earlyCalls.length > 0) {
+      orphanedEarlyCalls = this.earlyCalls;
+      this.earlyCalls = null;
+    }
     if (this.shopifyCartWatchTimer) {
       clearInterval(this.shopifyCartWatchTimer);
       this.shopifyCartWatchTimer = null;
@@ -3143,6 +3606,18 @@ class Datalyr {
     this.superProperties = {};
     this.userProperties = {};
     this.errors = [];
+    this.earlyCalls = null;
+    this.extraLinkSignals = false;
+    this.consentWatch?.stop();
+    this.consentWatch = null;
+    this.consentTools = false;
+    this.consentRules = {};
+    this.detectedConsent = {};
+    this.botDrop = false;
+    this.metaWatch?.stop();
+    this.metaWatch = null;
+    this.sendLog = null;
+    setFirstPartySwitches(null);
     this.initialized = false;
 
     this.log('SDK destroyed');
@@ -3157,15 +3632,57 @@ class Datalyr {
  * instances without changing the default singleton contract below.
  */
 export function createDatalyrInstance(): Datalyr {
-  return new Datalyr();
+  const instance = new Datalyr();
+  if (orphanedEarlyCalls) {
+    (instance as any).earlyCalls = orphanedEarlyCalls;
+    orphanedEarlyCalls = null;
+  }
+  return instance;
 }
 
 // Create the default singleton. reuse an existing window.datalyr (a
 // prior tag's instance or a package singleton) so npm/ESM/CJS consumers retain
 // the established one-global behavior. Workspace conflict resolution belongs
 // to the CDN bootstrap, which has the authoritative script-tag configuration.
-const datalyr: Datalyr =
-  (typeof window !== 'undefined' && (window as any).datalyr) || createDatalyrInstance();
+const existingGlobal: any = typeof window !== 'undefined' ? (window as any).datalyr : undefined;
+const datalyr: Datalyr = isEarlyCallStub(existingGlobal)
+  ? adoptEarlyCallStub(existingGlobal)
+  : (existingGlobal || createDatalyrInstance());
+
+/**
+ * The page pasted the early-call stub (README) above the script: create the
+ * real instance in its place and keep the queued calls for init(). When no
+ * script tag initialises the SDK (no data-workspace-id), the first queued
+ * init() is made once this script has finished running.
+ */
+function adoptEarlyCallStub(stub: any): Datalyr {
+  const instance = createDatalyrInstance();
+  try {
+    const calls = readEarlyCalls(stub);
+    (instance as any).earlyCalls = calls;
+    // Forward to whatever window.datalyr is now (the bootstrap may have replaced it).
+    forwardStubQueue(stub, (call) => {
+      const current: any = typeof window !== 'undefined' ? (window as any).datalyr : undefined;
+      const target: any = current && typeof current.receiveEarlyCall === 'function' ? current : instance;
+      target.receiveEarlyCall(call);
+    });
+    setTimeout(() => {
+      try {
+        if ((instance as any).initialized) return;
+        const queuedInit = ((instance as any).earlyCalls as EarlyCall[] | null)
+          ?.find((call) => call.method === 'init');
+        if (queuedInit && queuedInit.args[0] && typeof queuedInit.args[0] === 'object') {
+          instance.init(queuedInit.args[0] as DatalyrConfig);
+        }
+      } catch {
+        // a bad queued init must not throw into the page
+      }
+    }, 0);
+  } catch {
+    // never throws: the instance still works without the queue
+  }
+  return instance;
+}
 
 // Expose global API
 if (typeof window !== 'undefined') {
