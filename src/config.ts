@@ -42,6 +42,10 @@ export interface SdkRemoteConfig {
   // replay: init() `heatmaps: false` disables, nothing at init enables. Heat mode uses
   // the replay module (dl.replay.<v>.js) and replay.v as its version.
   heatmaps?: HeatmapsRemoteConfig;
+  // Switch (dashboard feature flag): send the first page view without waiting
+  // for this config. Not folded into DatalyrConfig; remembered for the next
+  // page load by fast-pageview.ts. Anything but `true` = off.
+  fast_first_pageview?: boolean;
 }
 
 /** Keys the remote config is allowed to fill on DatalyrConfig. */
