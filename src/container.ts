@@ -1017,7 +1017,7 @@ export class ContainerManager {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
     // The Microsoft UET tag: same module, same gates; push('pageLoad') counts the page view.
-    if (this.pixels.microsoft?.enabled === true && this.pixels.microsoft.tag_id) {
+    if (this.pixels.microsoft?.enabled === true && this.pixels.microsoft.tag_id && this.initAllowed('microsoft', only)) {
       this.startDestinationPixel('microsoft', this.pixels.microsoft);
     }
   }

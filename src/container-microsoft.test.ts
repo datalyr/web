@@ -221,4 +221,11 @@ describe('Microsoft UET tag', () => {
       (window as any)[PIXELS_GLOBAL] = createPixelsModule();
     }
   });
+  test("consent_tools: the UET tag is not loaded while the 'microsoft' rule is not met (deferred for the release)", async () => {
+    respond(microsoft());
+    manager = new ContainerManager({ workspaceId: 'ws', sdkVersion: '1.10.0', destinationGate: (key) => key !== 'microsoft' });
+    await manager.init();
+    expect(manager.heldDestinations().deferred).toEqual(['microsoft']);
+    expect(uetScripts()).toHaveLength(0);
+  });
 });
