@@ -1,0 +1,36 @@
+{
+  "note": "Microsoft UET dedup parity (same tag id + eventId + eventName on both sides). One file, byte-identical in datalyr/datalyr (infra/cloudflare/postback/tests/__fixtures__/) and datalyr/web (src/pixels/__fixtures__/). Server: lib/microsoft-uet.js and the sender's request; ingest: the Container's events map; browser: src/pixels/microsoft.ts pushes uetq('event', eventName, { event_id: eventId }).",
+  "tag_id": "187654321",
+  "cases": [
+    {
+      "name": "purchase rule, SDK event id",
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "purchase" },
+      "event": { "id": "row-1", "event_id": "6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f", "event_name": "purchase" },
+      "expect": { "eventId": "6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f", "eventName": "purchase", "eventType": "custom" }
+    },
+    {
+      "name": "custom event action keeps its case and loses outer spaces",
+      "rule": { "trigger_event_name": "signup_completed", "platform_event_name": "  Sign Up  " },
+      "event": { "id": "row-2", "event_id": "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a", "event_name": "signup_completed" },
+      "expect": { "eventId": "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a", "eventName": "Sign Up", "eventType": "custom" }
+    },
+    {
+      "name": "rule without an event action falls back to the trigger name",
+      "rule": { "trigger_event_name": "lead", "platform_event_name": "" },
+      "event": { "id": "row-3", "event_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", "event_name": "lead" },
+      "expect": { "eventId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", "eventName": "lead", "eventType": "custom" }
+    },
+    {
+      "name": "order id stays in transactionId, never the dedup id",
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "purchase" },
+      "event": { "id": "row-4", "event_id": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "event_name": "purchase", "order_id": "ORDER-1001" },
+      "expect": { "eventId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "eventName": "purchase", "eventType": "custom" }
+    },
+    {
+      "name": "page views are not offered for Microsoft (the tag counts its own page load): the server skips the rule (unsupported_event) and the Container maps no browser event; the tag is not withheld",
+      "rule": { "trigger_event_name": "page_view", "platform_event_name": "page_view" },
+      "event": { "id": "row-5", "event_id": "c0ffee00-1111-4222-8333-444455556666", "event_name": "page_view" },
+      "expect": { "eventId": "c0ffee00-1111-4222-8333-444455556666", "eventName": "page_view", "eventType": null, "skip": "unsupported_event" }
+    }
+  ]
+}
