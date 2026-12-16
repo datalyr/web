@@ -31,13 +31,26 @@ describe('createPixelsModule', () => {
     const mod = loadPixels().createPixelsModule();
     expect(mod.api).toBe(PIXELS_API);
     expect(mod.pixels_version).toBe(mod.version);
-    expect(Object.keys(mod.platforms).sort()).toEqual([...DESTINATION_PIXEL_PLATFORMS].sort());
+    expect(Object.keys(mod.platforms).sort()).toEqual(DESTINATION_PIXEL_PLATFORMS.filter((p) => !PENDING.includes(p)).sort());
+  });
+
+  // Registered ahead of their modules (p18 W0); each W1–W5 adds its platform
+  // object and removes it here.
+  const PENDING: readonly string[] = ['ga4'];
+
+  test('a registered platform without its module yet is blocked on load and not tracked', async () => {
+    const mod = loadPixels().createPixelsModule();
+    for (const platform of PENDING) {
+      expect(DESTINATION_PIXEL_PLATFORMS).toContain(platform);
+      expect(await mod.load(platform as any, { enabled: true }, loadCtx)).toBe('blocked');
+      expect(await mod.track(platform as any, { enabled: true }, event, trackCtx)).toBe(false);
+    }
   });
 
   test('an unknown platform is blocked on load and not tracked', async () => {
     const mod = loadPixels().createPixelsModule();
-    expect(await mod.load('pinterest' as any, {}, loadCtx)).toBe('blocked');
-    expect(await mod.track('pinterest' as any, {}, event, trackCtx)).toBe(false);
+    expect(await mod.load('nope' as any, {}, loadCtx)).toBe('blocked');
+    expect(await mod.track('nope' as any, {}, event, trackCtx)).toBe(false);
   });
 
   test('inherited object keys are not treated as platforms', async () => {
