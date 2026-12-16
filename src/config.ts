@@ -20,6 +20,10 @@ export interface SdkRemoteConfig {
   shopifyCartAttributes?: boolean;
   stripeCheckoutSessions?: boolean;
   inAppHandoff?: boolean;
+  // App-store click signals (click-signals.ts). Read straight from the remote
+  // config, never folded into DatalyrConfig: only the server turns them on.
+  app_click_signals?: boolean;
+  app_click_signals_echo_url?: string;
   checkoutChampDomains?: string[];
   // NOTE: `platform` is intentionally NOT here. It's an install-time snippet
   // attribute (data-platform) the installer sets, because the CC behaviors

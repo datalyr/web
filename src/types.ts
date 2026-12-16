@@ -71,6 +71,9 @@ export interface DatalyrConfig {
   // SPA
   trackSPA?: boolean;                   // Default: true
   trackPageViews?: boolean;             // Default: true (initial page view)
+  // IP echo for the app-store click IPv4 token (click-signals.ts). Used only
+  // when the server's config turns `app_click_signals` on. https only.
+  clickSignalsEchoUrl?: string;
   
   // Container Scripts
   enableContainer?: boolean;             // Default: true - Load third-party scripts
