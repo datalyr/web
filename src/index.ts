@@ -1594,6 +1594,10 @@ class Datalyr {
     storage.remove('dl_first_touch');
     storage.remove('dl_last_touch');
     this.attribution?.forgetSeenTwclid();
+    // The server-set visitor cookie (__dl_vid_s) is a 400-day tracking id; an
+    // opted-out visitor must not keep it. No write when it is absent. The
+    // script's own __dl_visitor_id is kept, as before.
+    this.identity.clearServerVisitorCookie();
     this.log('User opted out');
   }
 
@@ -1714,6 +1718,8 @@ class Datalyr {
     storage.remove('dl_first_touch');
     storage.remove('dl_last_touch');
     this.attribution?.forgetSeenTwclid();
+    // see optOut() — the server-set visitor cookie goes too.
+    this.identity.clearServerVisitorCookie();
   }
 
   /**
@@ -3083,6 +3089,8 @@ class Datalyr {
       // before the decline can't drain if consent is later re-granted.
       this.queue.clear();
       this.queue.clearOffline();
+      // see optOut() — the server-set visitor cookie goes too.
+      this.identity.clearServerVisitorCookie();
     }
 
     const marketingBlocked = this.shopifyMarketingConsent() === false;
