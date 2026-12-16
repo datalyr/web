@@ -6,7 +6,7 @@
  *
  * One module for every ad platform whose browser pixel runs next to a DATALYR
  * server sender, so a site pays for them only when it has one: AppLovin, the
- * X Pixel and the LinkedIn Insight Tag, each a `platforms` entry with the same
+ * X Pixel, the LinkedIn Insight Tag and the Snap Pixel, each a `platforms` entry with the same
  * load / track shape.
  */
 import { PIXELS_API, PIXELS_GLOBAL } from '../destination-pixels';
@@ -14,6 +14,8 @@ import type { DestinationPixelsModule, PixelEvent, PixelLoadContext, PixelLoadSt
 import { AppLovinPixel } from './applovin';
 import { XPixel } from './x';
 import { LinkedInInsightTag } from './linkedin';
+import { SnapPixel } from './snapchat';
+import { PinterestTag } from './pinterest';
 import { RedditPixel } from './reddit';
 
 interface Platform {
@@ -23,7 +25,7 @@ interface Platform {
 
 export function createPixelsModule(): DestinationPixelsModule & { platforms: Record<string, Platform>; pixels_version: string } {
   const platforms: Record<string, Platform> = {
-    applovin: new AppLovinPixel(), x: new XPixel(), linkedin: new LinkedInInsightTag(), reddit: new RedditPixel(),
+    applovin: new AppLovinPixel(), x: new XPixel(), linkedin: new LinkedInInsightTag(), snapchat: new SnapPixel(), pinterest: new PinterestTag(), reddit: new RedditPixel(),
   };
   return {
     api: PIXELS_API,

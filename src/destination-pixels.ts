@@ -2,7 +2,7 @@
  * Destination pixels loader (part of dl.js; the pixels themselves are NOT).
  *
  * Ad platforms whose browser pixel the Container runs next to DATALYR's server
- * sender (AppLovin, the X Pixel and the LinkedIn Insight Tag) live in one
+ * sender (AppLovin, the X Pixel, the LinkedIn Insight Tag and the Snap Pixel) live in one
  * separate module, dl.pixels.<v>.js (src/pixels/index.ts,
  * its own Rollup entry). It is injected only when /container-scripts sends a
  * config for one of them, so a site without any pays nothing but this file. The
