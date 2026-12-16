@@ -62,6 +62,18 @@ datalyr.reset();
 
 With the script tag, the SDK calls `init()` for you. The same methods are on `window.datalyr`.
 
+### Calls before the script loads
+
+The script tag loads with `defer`, so code that runs earlier finds no `window.datalyr` and its calls are lost. To keep them, paste this stub above the script tag (needs version 1.11.0 or later):
+
+```html
+<script>
+!function(w){if(w.datalyr)return;var d=w.datalyr={__dl_stub:1,q:[]};["init","track","page","identify","alias","group","screen","setConsent","optOut","optIn","reset","setSuperProperties","unsetSuperProperty","trackAppDownloadClick","flush"].forEach(function(n){d[n]=function(){if(!(d.q.length>=100))d.q.push([n].concat([].slice.call(arguments)))}})}(window);
+</script>
+```
+
+When the SDK starts it takes the queued calls and makes them after `init()`: consent calls (`setConsent`, `optOut`, `optIn`) first, then every other call in the order it was made (`identify` and `reset` are not moved ahead). At most 100 calls are kept. Only the methods listed in the stub are queued; getters such as `getVisitorId()` are not available until the script has loaded. Without the script tag's `data-workspace-id`, the first queued `init()` is used.
+
 ## Check it works
 
 1. Open your site in a private window.
