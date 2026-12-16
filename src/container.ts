@@ -1008,7 +1008,7 @@ export class ContainerManager {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
     // The Pinterest Tag: same module, same gates; pintrk('page') is its init ping.
-    if (this.pixels.pinterest?.enabled === true && this.pixels.pinterest.tag_id) {
+    if (this.pixels.pinterest?.enabled === true && this.pixels.pinterest.tag_id && this.initAllowed('pinterest', only)) {
       this.startDestinationPixel('pinterest', this.pixels.pinterest);
     }
   }

@@ -149,6 +149,13 @@ describe('Pinterest Tag: loading, gating and sending', () => {
     expect(await manager.trackToPixels('signup', {}, 'e2')).toEqual(['pinterest']);
     expect(tracks().map((call) => (call[2] as any).event_id)).toEqual(['e1', 'e2']);
   });
+  test("consent_tools: the Pinterest Tag is not loaded while the 'pinterest' rule is not met (deferred for the release)", async () => {
+    respond(pinterest());
+    manager = new ContainerManager({ workspaceId: 'ws', sdkVersion: '1.10.0', destinationGate: (key) => key !== 'pinterest' });
+    await manager.init();
+    expect(manager.heldDestinations().deferred).toEqual(['pinterest']);
+    expect(tagScripts()).toHaveLength(0);
+  });
 });
 
 describe('Pinterest parity with the Conversions API sender (pinterest-parity.json)', () => {
