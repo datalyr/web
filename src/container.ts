@@ -272,6 +272,23 @@ function companionGtagReady(tagId: string): boolean {
 }
 
 /** A JSON round trip (what the server reads back), or {} when it cannot be serialised. */
+/** consent_tools hold limits: per destination, and how long a held event stays sendable. */
+export const MAX_HELD_EVENTS_PER_DESTINATION = 25;
+export const HELD_EVENT_MAX_AGE_MS = 30 * 60 * 1000;
+/** consent_rules key for the workspace's custom container scripts (default rule: marketing). */
+export const CUSTOM_SCRIPTS_CONSENT_KEY = 'custom_scripts';
+
+interface HeldPixelEvent {
+  at: number;
+  destinations: Set<string>;
+  event: {
+    name: string;
+    properties: Record<string, unknown>;
+    eventId?: string;
+    options: { landing?: boolean; destinationPixels?: boolean; data?: Record<string, unknown> };
+  };
+}
+
 function jsonSnapshot(value: unknown): Record<string, unknown> {
   try {
     const copy = JSON.parse(JSON.stringify(value ?? {}));
@@ -433,6 +450,16 @@ export class ContainerManager {
   private destinationLoads = new Map<DestinationPixelPlatform, Promise<PixelLoadStatus>>();
   private companionWaits = new Map<string, { promise: Promise<any>; resolve: (value: any) => void; timer: ReturnType<typeof setInterval> }>();
   private companionPending = 0;
+  /** consent_tools: per-destination consent rule (true = may load / receive events).
+   *  Absent = no per-destination gate (today's behaviour). */
+  private destinationGate?: (destination: string) => boolean;
+  /** Destinations whose load waited for their consent rule. */
+  private deferredInits = new Set<string>();
+  /** Events waiting for a destination's consent rule (capped; see holdEvent). */
+  private heldEvents: HeldPixelEvent[] = [];
+  private releasing: Promise<void> = Promise.resolve();
+  /** consent_tools: custom-script triggers skipped while their rule (key `custom_scripts`) was not met. */
+  private deferredScriptTriggers = new Set<string>();
 
   constructor(options: {
     workspaceId: string;
@@ -444,6 +471,8 @@ export class ContainerManager {
     platform?: string;
     /** dl.js version: picks the matching dl.pixels.<v>.js. */
     sdkVersion?: string;
+    /** consent_tools: whether a destination key's consent rule is met now. */
+    destinationGate?: (destination: string) => boolean;
   }) {
     this.workspaceId = options.workspaceId;
     // Container scripts use the same endpoint as tracking (ingest)
@@ -452,6 +481,7 @@ export class ContainerManager {
     this.getIdentity = options.getIdentity;
     this.canForward = options.canForward;
     this.onRemoteConfig = options.onRemoteConfig;
+    this.destinationGate = options.destinationGate;
     this.platform = options.platform;
     this.destinationPixels = new DestinationPixelsLoader(options.sdkVersion || 'latest');
 
@@ -593,6 +623,12 @@ export class ContainerManager {
    */
   private loadScriptsByTrigger(trigger: string): void {
     if (!this.forwardingAllowed()) return;
+    // consent_tools: custom scripts follow the marketing rule (key `custom_scripts`);
+    // held triggers run when releaseHeldDestinations() finds the rule met.
+    if (!this.gateOpen(CUSTOM_SCRIPTS_CONSENT_KEY)) {
+      this.deferredScriptTriggers.add(trigger);
+      return;
+    }
     const scriptsToLoad = this.scripts.filter(script => 
       script.enabled && 
       script.trigger === trigger &&
@@ -890,7 +926,7 @@ export class ContainerManager {
   }
 
   /** Initialize configured third-party pixels in the merchant's page context. */
-  private async initializePixels(): Promise<void> {
+  private async initializePixels(only?: Set<string>): Promise<void> {
     if (!this.pixels || !this.forwardingAllowed()) return;
 
     // Shopify's own apps may already run these tags for the same ids.
@@ -898,7 +934,7 @@ export class ContainerManager {
     if (!this.pixels || !this.forwardingAllowed()) return;
 
     // Initialize Meta Pixel
-    if (this.pixels.meta?.enabled && this.pixels.meta.pixel_id) {
+    if (this.pixels.meta?.enabled && this.pixels.meta.pixel_id && this.initAllowed('meta', only)) {
       const pixelId = String(this.pixels.meta.pixel_id);
       if (shopifyPageConfiguresFacebookAppPixel(pixelId, undefined, shopifyPixels)
         || shopifyFacebookAppPixelRunning((window as any).fbq, pixelId)) {
@@ -913,7 +949,7 @@ export class ContainerManager {
 
     if (!this.forwardingAllowed()) return;
     // Initialize Google Tag
-    if (this.pixels.google?.enabled && this.pixels.google.tag_id) {
+    if (this.pixels.google?.enabled && this.pixels.google.tag_id && this.initAllowed('google', only)) {
       if (shopifyPageConfiguresGoogleAppTag(String(this.pixels.google.tag_id), undefined, shopifyPixels)) {
         // No gtag.js load and no config (config sends page_view); events are
         // mirrored with send_to through the app's gtag.
@@ -925,7 +961,7 @@ export class ContainerManager {
     }
 
     // Initialize TikTok Pixel
-    if (this.pixels.tiktok?.enabled && this.pixels.tiktok.pixel_id) {
+    if (this.pixels.tiktok?.enabled && this.pixels.tiktok.pixel_id && this.initAllowed('tiktok', only)) {
       if (shopifyPageConfiguresTikTokAppPixel(String(this.pixels.tiktok.pixel_id), undefined, shopifyPixels)) {
         // No ttq.load / ttq.page(); the app sends the page view from its worker.
         this.companion.tiktok = true;
@@ -938,24 +974,109 @@ export class ContainerManager {
     // The Whop Pixel needs only the merchant's public company ID. Loading it
     // here lets Whop link this external-site visitor to a later hosted or
     // embedded Whop checkout without a Datalyr visitor_id in checkout metadata.
-    if (this.pixels.whop?.enabled && this.pixels.whop.company_id) {
+    if (this.pixels.whop?.enabled && this.pixels.whop.company_id && this.initAllowed('whop', only)) {
       this.initializeWhopPixel(this.pixels.whop);
     }
 
     // AppLovin lives in the lazily loaded destination pixels module and decides
     // on its own clock (it may wait for the page's HTML to see another
     // install), so the other pixels are not held for it.
-    if (this.pixels.applovin?.enabled === true && this.pixels.applovin.event_key) {
+    if (this.pixels.applovin?.enabled === true && this.pixels.applovin.event_key && this.initAllowed('applovin', only)) {
       this.startDestinationPixel('applovin', this.pixels.applovin);
     }
     // The X Pixel: same module, same gates; twq('config') sends X's page view.
-    if (this.pixels.x?.enabled === true && this.pixels.x.pixel_id) {
+    if (this.pixels.x?.enabled === true && this.pixels.x.pixel_id && this.initAllowed('x', only)) {
       this.startDestinationPixel('x', this.pixels.x);
     }
     // The LinkedIn Insight Tag: same module, same gates; insight.min.js counts LinkedIn's page view.
-    if (this.pixels.linkedin?.enabled === true && this.pixels.linkedin.partner_id) {
+    if (this.pixels.linkedin?.enabled === true && this.pixels.linkedin.partner_id && this.initAllowed('linkedin', only)) {
       this.startDestinationPixel('linkedin', this.pixels.linkedin);
     }
+  }
+
+  /** consent_tools: a destination's consent rule (no gate = met). Never throws. */
+  private gateOpen(destination: string): boolean {
+    if (!this.destinationGate) return true;
+    try { return this.destinationGate(destination) === true; } catch { return false; }
+  }
+
+  /**
+   * Whether initializePixels may load this destination now. `only` (a release of
+   * held destinations) limits the run to those keys. A destination whose consent
+   * rule is not met is remembered and loaded by releaseHeldDestinations().
+   */
+  private initAllowed(destination: string, only?: Set<string>): boolean {
+    if (only && !only.has(destination)) return false;
+    if (!this.gateOpen(destination)) {
+      this.deferredInits.add(destination);
+      return false;
+    }
+    return true;
+  }
+
+  /** Keep an event for destinations whose rule is not met yet (capped per destination). */
+  private holdEvent(destinations: string[], event: HeldPixelEvent['event']): void {
+    const now = Date.now();
+    this.heldEvents = this.heldEvents.filter((held) => now - held.at <= HELD_EVENT_MAX_AGE_MS && held.destinations.size > 0);
+    const room = destinations.filter((key) =>
+      this.heldEvents.filter((held) => held.destinations.has(key)).length < MAX_HELD_EVENTS_PER_DESTINATION);
+    if (room.length === 0) return;
+    this.heldEvents.push({ at: now, destinations: new Set(room), event });
+    this.log('Pixel event held for consent:', event.name, room);
+  }
+
+  /**
+   * consent_tools: the consent picture changed. Load each destination whose
+   * rule is now met and that waited, then send it the events it was held from,
+   * in order. Events older than the hold limit are dropped. Serialised: a
+   * second call runs after the first finishes. No gate = nothing to do.
+   */
+  releaseHeldDestinations(): Promise<void> {
+    if (!this.destinationGate) return Promise.resolve();
+    this.releasing = this.releasing.then(() => this.runRelease()).catch(() => undefined);
+    return this.releasing;
+  }
+
+  private async runRelease(): Promise<void> {
+    if (this.disposed || !this.forwardingAllowed()) return;
+    const ready = [...this.deferredInits].filter((key) => this.gateOpen(key));
+    if (ready.length > 0 && this.pixels) {
+      // Still listed as deferred while loading, so an event arriving meanwhile is
+      // held (and sent after the load) instead of reaching a pixel not yet set up.
+      await this.initializePixels(new Set(ready));
+      for (const key of ready) if (this.gateOpen(key)) this.deferredInits.delete(key);
+    }
+    if (this.deferredScriptTriggers.size > 0 && this.gateOpen(CUSTOM_SCRIPTS_CONSENT_KEY)) {
+      const triggers = [...this.deferredScriptTriggers];
+      this.deferredScriptTriggers.clear();
+      for (const trigger of triggers) this.loadScriptsByTrigger(trigger);
+    }
+    const now = Date.now();
+    this.heldEvents = this.heldEvents.filter((held) => now - held.at <= HELD_EVENT_MAX_AGE_MS);
+    for (const held of [...this.heldEvents]) {
+      const open = [...held.destinations].filter((key) => this.gateOpen(key));
+      if (open.length === 0) continue;
+      for (const key of open) held.destinations.delete(key);
+      if (held.destinations.size === 0) this.heldEvents = this.heldEvents.filter((h) => h !== held);
+      const { name, properties, eventId, options } = held.event;
+      await this.trackToPixels(name, properties, eventId, { ...options, only: open }).catch(() => []);
+    }
+  }
+
+  /**
+   * consent_tools switched off: held events are dropped, never sent (they were
+   * captured under the banner's rules). Destinations and custom scripts still
+   * waiting load on the next releaseHeldDestinations() under today's gates.
+   */
+  dropHeldEvents(): void {
+    this.heldEvents = [];
+  }
+
+  /** Destinations currently waiting for consent (for tests and the send log). */
+  heldDestinations(): { deferred: string[]; events: Record<string, number> } {
+    const events: Record<string, number> = {};
+    for (const held of this.heldEvents) for (const key of held.destinations) events[key] = (events[key] || 0) + 1;
+    return { deferred: [...this.deferredInits], events };
   }
 
   /** Marketing consent (the container gate) and no DNT / GPC / US opt-out. */
@@ -1333,6 +1454,8 @@ export class ContainerManager {
       destinationPixels?: boolean;
       /** The server copy's event_data (super properties + properties), for the destination pixels. */
       data?: Record<string, unknown>;
+      /** Internal (consent_tools release): send to these destination keys only. */
+      only?: string[];
     } = {}): Promise<string[]> {
     if (!this.forwardingAllowed() || eventName.startsWith('$')) return [];
     // Snapshot before awaiting: caller mutations must not change the queued event.
@@ -1378,6 +1501,27 @@ export class ContainerManager {
       }
     }
     if (!this.forwardingAllowed()) return [];
+    // consent_tools: a destination whose consent rule is not met is held, not
+    // dropped (releaseHeldDestinations sends it later). Every configured key
+    // counts, so destinations added later are gated without a change here.
+    if (this.destinationGate || options.only) {
+      const held: string[] = [];
+      for (const key of Object.keys(pixels)) {
+        if ((pixels as any)[key]?.enabled !== true) continue;
+        if (options.only && !options.only.includes(key)) { delete (pixels as any)[key]; continue; }
+        // Not loaded yet (its rule was not met at load): held until the release loads it first.
+        if (!this.gateOpen(key) || this.deferredInits.has(key)) { held.push(key); delete (pixels as any)[key]; }
+      }
+      if (held.length > 0) {
+        const rest = { ...options };
+        delete rest.only;
+        this.holdEvent(held, {
+          name: eventName, properties: jsonSnapshot(properties), eventId,
+          options: { ...rest, ...(rest.data ? { data: jsonSnapshot(rest.data) } : {}) },
+        });
+        if (held.some((key) => this.gateOpen(key))) void this.releaseHeldDestinations();
+      }
+    }
     const host = window as any;
     const delivered = new Set<string>();
     // Companion deliveries may wait for a Shopify app's tag. They run without
@@ -1598,7 +1742,7 @@ export class ContainerManager {
    * Manually trigger a custom script
    */
   triggerCustomScript(scriptId: string): void {
-    if (!this.forwardingAllowed()) return;
+    if (!this.forwardingAllowed() || !this.gateOpen(CUSTOM_SCRIPTS_CONSENT_KEY)) return;
     const script = this.scripts.find(s => s.id === scriptId && s.trigger === 'custom');
     if (script && this.shouldLoadScript(script)) {
       this.loadScript(script);

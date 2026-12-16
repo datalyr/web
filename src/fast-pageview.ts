@@ -32,6 +32,8 @@ interface RememberedFastPageView {
   fpv?: boolean;
   /** extra_link_signals was on. */
   els?: boolean;
+  /** consent_tools was on. */
+  ct?: boolean;
 }
 
 function readRemembered(workspaceId: string, now: number): RememberedFastPageView | null {
@@ -57,6 +59,16 @@ export function extraLinkSignalsRemembered(workspaceId: string, now: number = Da
   try {
     const saved = readRemembered(workspaceId, now);
     return !!saved && saved.els === true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the last config this browser saw (recently, same workspace) had consent_tools on. */
+export function consentToolsRemembered(workspaceId: string, now: number = Date.now()): boolean {
+  try {
+    const saved = readRemembered(workspaceId, now);
+    return !!saved && saved.ct === true;
   } catch {
     return false;
   }
@@ -90,8 +102,10 @@ export function rememberFastFirstPageView(
     const strict = remote.privacyMode === 'strict';
     const fpv = remote.fast_first_pageview === true && !strict;
     const els = remote.extra_link_signals === true;
-    if (fpv || els) {
+    const ct = remote.consent_tools === true;
+    if (fpv || els || ct) {
       const value: RememberedFastPageView = { v: 1, ws: workspaceId, at: now, strict, fpv, els };
+      if (ct) value.ct = true;
       if (typeof remote.respectDoNotTrack === 'boolean') value.dnt = remote.respectDoNotTrack;
       if (typeof remote.respectGlobalPrivacyControl === 'boolean') value.gpc = remote.respectGlobalPrivacyControl;
       storage.set(FAST_PAGEVIEW_KEY, value);

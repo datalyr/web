@@ -49,6 +49,12 @@ export interface SdkRemoteConfig {
   // Switch (dashboard feature flag): capture more click ids and platform cookies
   // (attribution.ts EXTRA_*). Not folded into DatalyrConfig. Anything but `true` = off.
   extra_link_signals?: boolean;
+  // Switch (dashboard feature flag): read consent from the page's consent banner
+  // (consent-tools.ts). Not folded into DatalyrConfig. Anything but `true` = off.
+  consent_tools?: boolean;
+  // With consent_tools: per destination key ('meta', 'google', 'tiktok', ...) the
+  // consent a destination needs: 'off' | 'analytics' | 'marketing' (default) | 'strict'.
+  consent_rules?: Record<string, string>;
 }
 
 /** Keys the remote config is allowed to fill on DatalyrConfig. */
