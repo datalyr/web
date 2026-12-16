@@ -2,7 +2,7 @@
  * Destination pixels loader (part of dl.js; the pixels themselves are NOT).
  *
  * Ad platforms whose browser pixel the Container runs next to DATALYR's server
- * sender (AppLovin, the X Pixel and the LinkedIn Insight Tag) live in one
+ * sender (AppLovin, the X Pixel, the LinkedIn Insight Tag and the Snap Pixel) live in one
  * separate module, dl.pixels.<v>.js (src/pixels/index.ts,
  * its own Rollup entry). It is injected only when /container-scripts sends a
  * config for one of them, so a site without any pays nothing but this file. The
@@ -13,13 +13,19 @@
  * module's. Keep it small: it ships to every visitor of every site.
  */
 import { isDoNotTrackEnabled, isGlobalPrivacyControlEnabled } from './utils';
+import { appendScriptWithFallback, moduleBase } from './first-party';
 
 export const PIXELS_MODULE_BASE = 'https://track.datalyr.com';
 export const PIXELS_GLOBAL = 'DatalyrPixels';
 /** Contract version between dl.js and the module; bump on a breaking change. */
 export const PIXELS_API = 1;
-/** Platforms the module serves. */
-export const DESTINATION_PIXEL_PLATFORMS = ['applovin', 'x', 'linkedin'] as const;
+/**
+ * Platforms the module serves. Pinterest, Reddit, Microsoft UET, GA4 and
+ * Snapchat are registered ahead of their modules (p18): until each one's
+ * src/pixels/<p>.ts lands, the Container never starts it and the module
+ * answers 'blocked' / false for it.
+ */
+export const DESTINATION_PIXEL_PLATFORMS = ['applovin', 'x', 'linkedin', 'pinterest', 'reddit', 'microsoft', 'ga4', 'snapchat'] as const;
 export type DestinationPixelPlatform = typeof DESTINATION_PIXEL_PLATFORMS[number];
 
 /** Outcome of a platform's one-time load decision. */
@@ -108,9 +114,9 @@ export interface DestinationPixelsModule {
 }
 
 /** Versioned, immutable module URL. */
-export function pixelsModuleUrl(sdkVersion: string): string {
+export function pixelsModuleUrl(sdkVersion: string, base: string = PIXELS_MODULE_BASE): string {
   const version = /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/i.test(sdkVersion) ? sdkVersion : 'latest';
-  return `${PIXELS_MODULE_BASE}/dl.pixels.${version}.js`;
+  return `${base}/dl.pixels.${version}.js`;
 }
 
 /**
@@ -167,15 +173,17 @@ export class DestinationPixelsLoader {
         resolve(registeredPixelsModule());
       };
       try {
-        const script = document.createElement('script');
-        script.src = pixelsModuleUrl(this.sdkVersion);
-        script.async = true;
-        script.dataset.datalyrPixel = 'module';
-        // No crossOrigin, as for the replay module (no ACAO on track.datalyr.com).
-        script.onload = done;
-        script.onerror = done; // blocked (CSP, ad blocker, 404): no pixel, never retried
+        // first_party_modules: from the customer's own domain when dl.js came from it,
+        // falling back once to track.datalyr.com. Off = track.datalyr.com only, as before.
+        const primary = pixelsModuleUrl(this.sdkVersion, moduleBase(PIXELS_MODULE_BASE));
+        const fallback = pixelsModuleUrl(this.sdkVersion);
         timer = setTimeout(done, this.timeoutMs);
-        (document.head || document.documentElement).appendChild(script);
+        appendScriptWithFallback(primary, primary === fallback ? null : fallback, (script) => {
+          script.async = true;
+          script.dataset.datalyrPixel = 'module';
+          // No crossOrigin, as for the replay module (no ACAO on track.datalyr.com).
+          // Loaded but not registered (an HTML 200 from the customer's host): track.datalyr.com once.
+        }, { onload: done, onerror: done, verify: () => registeredPixelsModule() !== null }); // blocked (CSP, ad blocker, 404): no pixel, never retried
       } catch {
         resolve(null);
       }
