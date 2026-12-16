@@ -19,8 +19,13 @@ export const PIXELS_MODULE_BASE = 'https://track.datalyr.com';
 export const PIXELS_GLOBAL = 'DatalyrPixels';
 /** Contract version between dl.js and the module; bump on a breaking change. */
 export const PIXELS_API = 1;
-/** Platforms the module serves. */
-export const DESTINATION_PIXEL_PLATFORMS = ['applovin', 'x', 'linkedin'] as const;
+/**
+ * Platforms the module serves. Pinterest, Reddit, Microsoft UET, GA4 and
+ * Snapchat are registered ahead of their modules (p18): until each one's
+ * src/pixels/<p>.ts lands, the Container never starts it and the module
+ * answers 'blocked' / false for it.
+ */
+export const DESTINATION_PIXEL_PLATFORMS = ['applovin', 'x', 'linkedin', 'pinterest', 'reddit', 'microsoft', 'ga4', 'snapchat'] as const;
 export type DestinationPixelPlatform = typeof DESTINATION_PIXEL_PLATFORMS[number];
 
 /** Outcome of a platform's one-time load decision. */
