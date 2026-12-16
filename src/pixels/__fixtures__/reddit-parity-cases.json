@@ -1,0 +1,26 @@
+{
+  "note": "Reddit dedup parity (p17 D2 / p18 W2). Byte-identical in datalyr/datalyr infra/cloudflare/tests/fixtures/reddit-parity/cases.json and datalyr/web src/pixels/__fixtures__/reddit-parity-cases.json; both tests pin its sha256. Reddit counts a pixel event and a server event once when conversion id AND event name match. conversion_id: the server's metadata.conversion_id from the stored event (event_id, else the row id). browser_conversion_id: what the pixel sends for the SDK's track() id (null = the pixel sends nothing). server_type / browser_event: the rule's Reddit event on each side.",
+  "conversion_ids": [
+    { "name": "SDK track() UUID, sent raw", "event_id": "5fa8c07b-a161-49f6-a71e-df2fe27da2eb", "row_id": "row-1", "conversion_id": "5fa8c07b-a161-49f6-a71e-df2fe27da2eb", "browser_conversion_id": "5fa8c07b-a161-49f6-a71e-df2fe27da2eb" },
+    { "name": "a purchase keeps the event id, never the order id", "event_id": "evt_purchase_1", "row_id": "row-2", "order_id": "Ord-77", "conversion_id": "evt_purchase_1", "browser_conversion_id": "evt_purchase_1" },
+    { "name": "trimmed, case kept", "event_id": "  Evt-Case-9  ", "row_id": "row-3", "conversion_id": "Evt-Case-9", "browser_conversion_id": "Evt-Case-9" },
+    { "name": "no event id: the server falls back to the row id; no browser copy", "event_id": null, "row_id": "row-4", "conversion_id": "row-4", "browser_conversion_id": null },
+    { "name": "blank event id: same as none", "event_id": "   ", "row_id": "row-5", "conversion_id": "row-5", "browser_conversion_id": null }
+  ],
+  "event_types": [
+    { "rule_event": "Purchase", "server_type": { "tracking_type": "PURCHASE" }, "browser_event": ["Purchase", null] },
+    { "rule_event": "purchase", "server_type": { "tracking_type": "PURCHASE" }, "browser_event": ["Purchase", null] },
+    { "rule_event": "Lead", "server_type": { "tracking_type": "LEAD" }, "browser_event": ["Lead", null] },
+    { "rule_event": "sign_up", "server_type": { "tracking_type": "SIGN_UP" }, "browser_event": ["SignUp", null] },
+    { "rule_event": "SignUp", "server_type": { "tracking_type": "SIGN_UP" }, "browser_event": ["SignUp", null] },
+    { "rule_event": "ADD_TO_CART", "server_type": { "tracking_type": "ADD_TO_CART" }, "browser_event": ["AddToCart", null] },
+    { "rule_event": "AddToWishlist", "server_type": { "tracking_type": "ADD_TO_WISHLIST" }, "browser_event": ["AddToWishlist", null] },
+    { "rule_event": "PageVisit", "server_type": { "tracking_type": "PAGE_VISIT" }, "browser_event": ["PageVisit", null] },
+    { "rule_event": "view_content", "server_type": { "tracking_type": "VIEW_CONTENT" }, "browser_event": ["ViewContent", null] },
+    { "rule_event": "Search", "server_type": { "tracking_type": "SEARCH" }, "browser_event": ["Search", null] },
+    { "rule_event": " trial_started ", "server_type": { "tracking_type": "CUSTOM", "custom_event_name": "trial_started" }, "browser_event": ["Custom", "trial_started"] },
+    { "rule_event": "Demo Booked", "server_type": { "tracking_type": "CUSTOM", "custom_event_name": "Demo Booked" }, "browser_event": ["Custom", "Demo Booked"] },
+    { "rule_event": "", "server_type": null, "browser_event": null },
+    { "rule_event": null, "server_type": null, "browser_event": null }
+  ]
+}

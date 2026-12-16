@@ -1,0 +1,67 @@
+{
+  "about": "Pinterest Tag <-> Pinterest Conversions API dedup parity (V1.1 P17 D1 / P18 W1). The SAME inputs must give the Tag's event_id == the sender's event_id (the SDK track() UUID, byte for byte), the Tag's event == the Tag spelling of the sender's event_name, and (checkout) the Tag's order_id == the sender's custom_data.order_id. Used verbatim by datalyr/datalyr infra/cloudflare/postback/tests/pinterest-pixel-parity.test.js and datalyr/web src/pixels/pinterest-parity.json; both tests pin this file's sha256. KEEP THE TWO FILES IDENTICAL.",
+  "ad_account_id": "549700000001",
+  "tag_id": "2612345678901",
+  "cases": [
+    {
+      "name": "purchase rule with order_id",
+      "event": { "event_id": "5f0c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "event_name": "purchase", "event_data": { "value": 49.99, "currency": "USD", "order_id": "Ord-77", "email": "buyer@example.test" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "checkout" },
+      "expected": { "event_name": "checkout", "tag_event": "checkout", "event_id": "5f0c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "order_id": "Ord-77", "browser": true }
+    },
+    {
+      "name": "purchase with a numeric order id, rule names no Pinterest event",
+      "event": { "event_id": "evt_pin_purchase_2", "event_name": "purchase", "event_data": { "value": 12, "currency": "USD", "order_id": 6896206413937, "email": "buyer@example.test" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "" },
+      "expected": { "event_name": "checkout", "tag_event": "checkout", "event_id": "evt_pin_purchase_2", "order_id": "6896206413937", "browser": true }
+    },
+    {
+      "name": "order_completed with transaction_id only: the event id stays the SDK id",
+      "event": { "event_id": "evt_pin_purchase_3", "event_name": "order_completed", "event_data": { "value": 30, "currency": "EUR", "transaction_id": "pi_3QabcDEF", "email": "buyer@example.test" } },
+      "rule": { "trigger_event_name": "order_completed", "platform_event_name": "purchase" },
+      "expected": { "event_name": "checkout", "tag_event": "checkout", "event_id": "evt_pin_purchase_3", "order_id": "pi_3QabcDEF", "browser": true }
+    },
+    {
+      "name": "checkout without an order id",
+      "event": { "event_id": "evt_pin_purchase_4", "event_name": "purchase", "event_data": { "value": 9.5, "currency": "USD", "email": "buyer@example.test" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "checkout" },
+      "expected": { "event_name": "checkout", "tag_event": "checkout", "event_id": "evt_pin_purchase_4", "order_id": null, "browser": true }
+    },
+    {
+      "name": "add_to_cart: an order id on the event is not sent",
+      "event": { "event_id": "evt_pin_cart_1", "event_name": "add_to_cart", "event_data": { "value": 20, "currency": "USD", "order_id": "Ord-9", "email": "buyer@example.test" } },
+      "rule": { "trigger_event_name": "add_to_cart", "platform_event_name": "add_to_cart" },
+      "expected": { "event_name": "add_to_cart", "tag_event": "addtocart", "event_id": "evt_pin_cart_1", "order_id": null, "browser": true }
+    },
+    {
+      "name": "sign_up, uppercase UUID kept byte for byte",
+      "event": { "event_id": "B6F1C2A0-7D1E-4C9B-9A51-0F7E1D2C3B4A", "event_name": "sign_up", "event_data": { "email": "new@example.test" } },
+      "rule": { "trigger_event_name": "sign_up", "platform_event_name": "" },
+      "expected": { "event_name": "signup", "tag_event": "signup", "event_id": "B6F1C2A0-7D1E-4C9B-9A51-0F7E1D2C3B4A", "order_id": null, "browser": true }
+    },
+    {
+      "name": "lead",
+      "event": { "event_id": "evt_pin_lead_1", "event_name": "lead", "event_data": { "email": "lead@example.test" } },
+      "rule": { "trigger_event_name": "lead", "platform_event_name": "lead" },
+      "expected": { "event_name": "lead", "tag_event": "lead", "event_id": "evt_pin_lead_1", "order_id": null, "browser": true }
+    },
+    {
+      "name": "page view mapped to page_visit (the Tag sends pagevisit, never relies on pintrk('page'))",
+      "event": { "event_id": "evt_pin_page_1", "event_name": "page_view", "event_data": { "email": "visitor@example.test" } },
+      "rule": { "trigger_event_name": "page_view", "platform_event_name": "page_visit" },
+      "expected": { "event_name": "page_visit", "tag_event": "pagevisit", "event_id": "evt_pin_page_1", "order_id": null, "browser": true }
+    },
+    {
+      "name": "an unknown name is custom",
+      "event": { "event_id": "evt_pin_custom_1", "event_name": "quiz_finished", "event_data": { "email": "q@example.test" } },
+      "rule": { "trigger_event_name": "quiz_finished", "platform_event_name": "QuizFinished" },
+      "expected": { "event_name": "custom", "tag_event": "custom", "event_id": "evt_pin_custom_1", "order_id": null, "browser": true }
+    },
+    {
+      "name": "a rule with property conditions stays with the server",
+      "event": { "event_id": "evt_pin_cond_1", "event_name": "purchase", "event_data": { "value": 15, "currency": "USD", "order_id": "Ord-C", "plan": "pro", "email": "buyer@example.test" } },
+      "rule": { "trigger_event_name": "purchase", "platform_event_name": "checkout", "property_conditions": [{ "field": "plan", "op": "eq", "value": "pro" }] },
+      "expected": { "event_name": "checkout", "tag_event": "checkout", "event_id": "evt_pin_cond_1", "order_id": "Ord-C", "browser": false }
+    }
+  ]
+}
