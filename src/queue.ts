@@ -7,7 +7,7 @@ import { generateUUID, calculateRetryDelay } from './utils';
 import type { IngestEventPayload, IngestBatchPayload, NetworkStatus } from './types';
 
 // Default critical events that bypass batching
-const DEFAULT_CRITICAL_EVENTS = ['purchase', 'signup', 'subscribe', 'lead', 'conversion'];
+export const DEFAULT_CRITICAL_EVENTS = ['purchase', 'signup', 'subscribe', 'lead', 'conversion'];
 
 // Default high priority events that use faster batching
 const DEFAULT_HIGH_PRIORITY_EVENTS = ['add_to_cart', 'begin_checkout', 'view_item', 'search'];

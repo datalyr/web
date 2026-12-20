@@ -4,7 +4,7 @@
  */
 
 import { storage, cookies } from './storage';
-import { getAllQueryParams, getRegistrableDomain, isHostOrSubdomain, redactUrl, redactPath } from './utils';
+import { dropQueryParams, getAllQueryParams, getRegistrableDomain, isHostOrSubdomain, redactUrl, redactPath } from './utils';
 import type { Attribution, TouchPoint } from './types';
 
 export class AttributionManager {
@@ -34,6 +34,10 @@ export class AttributionManager {
   private attributionWindow: number;
   private trackedParams: string[];
   private queryParamsCache: Record<string, string> | null = null;
+  // asOf(): the page and time a held call was made at, while it is replayed.
+  private moment: { href: string; time: number; store: boolean } | null = null;
+  // Per page URL already read that way: its params and referrer-recovered twclid.
+  private momentPages = new Map<string, [Record<string, string> | null, string | null]>();
   private pendingKlaviyoProfileId: string | null = null;
   private replaceVisibleUrl?: (url: string) => void;
   private UTM_PARAMS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'utm_id'];
@@ -425,6 +429,36 @@ export class AttributionManager {
   }
 
   /**
+   * Run `read` as on the page and at the time a held call was made (held-calls.ts).
+   * `store: false`: the call belongs to the visitor before a reset(), so nothing is
+   * written to the first / last touch of the next one.
+   */
+  asOf<T>(moment: { href: string; time: number; store: boolean }, read: () => T): T {
+    const live = moment.href === window.location.href;
+    const own = [this.queryParamsCache, this.referrerTwclid] as const;
+    const known = this.momentPages.get(moment.href);
+    if (known) [this.queryParamsCache, this.referrerTwclid] = known;
+    else if (!live) this.clearCache();
+    this.moment = moment;
+    try {
+      return read();
+    } finally {
+      this.moment = null;
+      this.momentPages.set(moment.href, [this.queryParamsCache, this.referrerTwclid]);
+      if (!live) [this.queryParamsCache, this.referrerTwclid] = own;
+    }
+  }
+
+  private pageHref(): string {
+    return this.moment?.href ?? window.location.href;
+  }
+
+  private pageParams(): Record<string, string> {
+    if (!this.moment) return getAllQueryParams();
+    try { return getAllQueryParams(new URL(this.moment.href).search); } catch { return {}; }
+  }
+
+  /**
    * X's pixel takes twclid from the URL, then from document.referrer's query string (then
    * its _twclid cookie, read in captureAdCookies under its own key). The referrer case is a
    * landing page that redirected, or was left, before dl.js read its URL.
@@ -502,7 +536,7 @@ export class AttributionManager {
   captureAttribution(): Attribution {
     // Cache query params to avoid multiple parses within same page load (Issue #3)
     // NOTE: Cache is cleared on page navigation to prevent stale data
-    const params = this.queryParamsCache || getAllQueryParams();
+    const params = this.queryParamsCache || this.pageParams();
     if (!this.queryParamsCache) {
       this.queryParamsCache = params;
       if (!this.landingParams) {
@@ -515,7 +549,7 @@ export class AttributionManager {
     this.captureKlaviyoProfileBinding(params);
 
     const attribution: Attribution = {
-      timestamp: Date.now()
+      timestamp: this.moment?.time ?? Date.now()
     };
 
     // Capture UTM parameters.
@@ -632,8 +666,8 @@ export class AttributionManager {
     }
 
     // Capture landing page (redacted — see referrer note above)
-    attribution.landingPage = redactUrl(window.location.href);
-    attribution.landingPath = redactPath(window.location.pathname);
+    attribution.landingPage = redactUrl(this.moment ? this.withoutProfileId(this.pageHref()) : window.location.href);
+    attribution.landingPath = redactPath(this.moment ? new URL(this.pageHref()).pathname : window.location.pathname);
 
     // Determine source if not explicitly set
     if (!attribution.source) {
@@ -881,7 +915,7 @@ export class AttributionManager {
    * Uses cached params to avoid multiple URL parses (Issue #3)
    */
   private hasClickId(clickIdType: string): boolean {
-    const params = this.queryParamsCache || getAllQueryParams();
+    const params = this.queryParamsCache || this.pageParams();
     return !!params[clickIdType];
   }
 
@@ -890,7 +924,7 @@ export class AttributionManager {
    * Uses cached params to avoid multiple URL parses (Issue #3)
    */
   private getCurrentFbclid(): string | null {
-    const params = this.queryParamsCache || getAllQueryParams();
+    const params = this.queryParamsCache || this.pageParams();
     return params.fbclid || null;
   }
 
@@ -1019,11 +1053,12 @@ export class AttributionManager {
 
     // Only (re)write first/last touch when this pageview carried a REAL signal — never
     // overwrite stored attribution with the 'direct'/'none' floor of an internal nav.
-    if (!firstTouch && hasRealAttribution) {
+    const store = this.moment?.store !== false;
+    if (store && !firstTouch && hasRealAttribution) {
       this.storeFirstTouch(this.touchForStorage(current));
       if (this.queryParamsCache === this.landingParams) this.landingTouchStored.first = true;
     }
-    if (hasRealAttribution) {
+    if (store && hasRealAttribution) {
       this.storeLastTouch(this.touchForStorage(current));
       if (this.queryParamsCache === this.landingParams) {
         this.landingTouchStored.last = true;
@@ -1087,6 +1122,23 @@ export class AttributionManager {
     if (!this.isMarketingAllowed()) this.stripMarketingSignals(result);
 
     return result;
+  }
+
+  /** A page URL without the one-time Klaviyo profile parameter (see captureKlaviyoProfileBinding). */
+  withoutProfileId(url: string): string {
+    return dropQueryParams(url, (name) => name === 'dl_kprofile_id');
+  }
+
+  /** Remove click id parameters from the page URLs an event carries (consent_tools, ads refused). */
+  stripClickIdsFromUrls(data: Record<string, any>): void {
+    const names = new Set([
+      ...this.CLICK_IDS, ...Object.keys(this.CLICK_ID_ALIASES), ...Object.values(this.CLICK_ID_ALIASES),
+      ...this.EXTRA_CLICK_IDS, ...Object.keys(this.EXTRA_CLICK_ID_ALIASES), ...this.EXTRA_NON_EVIDENCE_IDS,
+      '_dl_fbc', '_dl_fbp', '_dl_fbclid', '_dl_gclid', // the Checkout Champ URL bridge
+    ].map((name) => name.toLowerCase()));
+    for (const key of ['url', 'search', 'referrer', 'referrer_search', 'landingPage', 'landing_page']) {
+      if (typeof data[key] === 'string') data[key] = dropQueryParams(data[key], (name) => names.has(name.toLowerCase()));
+    }
   }
 
   /** Remove click ids and ad cookies from an event's data. */

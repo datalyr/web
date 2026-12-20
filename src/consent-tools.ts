@@ -38,7 +38,7 @@
  * |--------------|----------------------------------------------------------------------------|
  * | OneTrust     | IsAlertBoxClosed() is true (API not there: the OptanonAlertBoxClosed cookie) |
  * | Cookiebot    | hasResponse is true                                                        |
- * | Usercentrics | isConsentRequired() is false, or a service has an explicit "no" in its history |
+ * | Usercentrics | a service has an explicit "no" in its history                              |
  * | CookieYes    | isUserActionCompleted is true (or its cookie says action:yes)              |
  * | Didomi       | it reports no status at all before a choice                                |
  *
@@ -47,6 +47,11 @@
  * denial (`false`), but the SDK erases nothing until a refusal. Whatever the
  * signal says, a banner's refusal event, or a "no" after its own "yes" on this
  * page, is a refusal.
+ *
+ * A denied Google `update` already in the dataLayer when the watch starts is also
+ * only held: some banners send one on every load before any choice, and nothing tells
+ * the two apart. It is a refusal when a granted `update` came before it, or when it
+ * arrives later on the page.
  *
  * A supported banner that is on the page and, by its own signal, still needs an
  * answer here is reported by `pending()` (a tool without that signal yet: by
@@ -81,6 +86,8 @@ export interface ConsentDetector {
   read(): ConsentPurposes | null;
   /** The tool is on the page (script or global) but has not answered yet. */
   waiting?(): boolean;
+  /** The watch starts: whatever the tool has said so far was said before it. */
+  start?(): void;
   /** Purposes read() reports as false without any choice by the visitor. */
   unanswered?(): Array<keyof ConsentPurposes>;
   /**
@@ -227,11 +234,11 @@ export const usercentrics: ConsentDetector = {
     const out = { analytics: purpose(ucSlug('analytics')), marketing: purpose(ucSlug('marketing')) };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
-  // https://docs.usercentrics.com/#/cmp-v2-ui-api (isConsentRequired: true, false, or null = not known yet).
-  // It is also true when the banner asks again, so a service the visitor explicitly refused still counts.
+  // https://docs.usercentrics.com/#/cmp-v2-ui-api (a service's consent.history).
+  // isConsentRequired() is not used: it is also false where no banner is shown, with
+  // services off by default and nobody asked.
   unanswered() {
     const uc = w().UC_UI;
-    if (typeof uc?.isConsentRequired === 'function' && uc.isConsentRequired() === false) return [];
     const refused = (key: Purpose) => uc.getServicesBaseInfo().some((s: any) =>
       typeof s?.categorySlug === 'string' && ucSlug(key)(s.categorySlug) && s.consent?.status !== true
       && Array.isArray(s.consent?.history)
@@ -325,9 +332,15 @@ export const didomi: ConsentDetector = {
 
 type GoogleState = Record<string, string>;
 
-/** Each consent type's value now, and its last 'update' value, from the calls in window.dataLayer. */
-function googleConsentCalls(): { state: GoogleState; updates: GoogleState } {
-  const calls: { state: GoogleState; updates: GoogleState } = { state: {}, updates: {} };
+/** The dataLayer entries that were there when the watch started (see the file header). */
+let googleBefore = new WeakSet<object>();
+
+/**
+ * Each consent type's value now, its last 'update' value, and whether a denied
+ * update was the visitor's refusal, from the calls in window.dataLayer.
+ */
+function googleConsentCalls(): { state: GoogleState; updates: GoogleState; refused: Record<string, boolean> } {
+  const calls = { state: {} as GoogleState, updates: {} as GoogleState, refused: {} as Record<string, boolean> };
   const dl = w().dataLayer;
   if (!Array.isArray(dl)) return calls;
   for (const entry of dl) {
@@ -340,7 +353,11 @@ function googleConsentCalls(): { state: GoogleState; updates: GoogleState } {
     for (const key of ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization']) {
       const value = e[2][key];
       if (value !== 'granted' && value !== 'denied') continue;
-      if (e[1] === 'update') calls.updates[key] = value;
+      if (e[1] === 'update') {
+        calls.refused[key] = value === 'denied'
+          && (calls.refused[key] === true || calls.updates[key] === 'granted' || !googleBefore.has(e));
+        calls.updates[key] = value;
+      }
       calls.state[key] = calls.updates[key] === 'denied' ? 'denied' : value;
     }
   }
@@ -358,12 +375,17 @@ export const googleConsentMode: ConsentDetector = {
     else if (state.ad_storage === 'granted') out.marketing = true;
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
+  start() {
+    googleBefore = new WeakSet();
+    const dl = w().dataLayer;
+    if (Array.isArray(dl)) for (const entry of dl) if (entry && typeof entry === 'object') googleBefore.add(entry);
+  },
   unanswered() {
-    const { updates } = googleConsentCalls();
+    const { refused } = googleConsentCalls();
     const answer = googleConsentMode.read();
     const out: Array<keyof ConsentPurposes> = [];
-    if (answer?.analytics === false && updates.analytics_storage !== 'denied') out.push('analytics');
-    if (answer?.marketing === false && updates.ad_storage !== 'denied' && updates.ad_user_data !== 'denied') out.push('marketing');
+    if (answer?.analytics === false && !refused.analytics_storage) out.push('analytics');
+    if (answer?.marketing === false && !refused.ad_storage && !refused.ad_user_data) out.push('marketing');
     return out;
   },
   /**
@@ -571,6 +593,7 @@ export function watchConsentTools(
     timer = setTimeout(() => { check(); schedule(); }, elapsed < CONSENT_POLL_FAST_FOR_MS ? CONSENT_POLL_FAST_MS : CONSENT_POLL_SLOW_MS);
   };
 
+  try { google.start?.(); } catch { /* every denied update then counts as a refusal */ }
   check();
   schedule();
   return {

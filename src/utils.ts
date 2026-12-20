@@ -534,6 +534,21 @@ export function getRootDomain(): string {
   return '.' + getRegistrableDomain(hostname);
 }
 
+/** A URL (or a bare `?query`) without the query parameters `drop` matches; otherwise unchanged. */
+export function dropQueryParams(url: string, drop: (name: string) => boolean): string {
+  const parts = /^([^?#]*)\?([^#]*)(#[\s\S]*)?$/.exec(url);
+  if (!parts) return url;
+  const all = parts[2].split('&');
+  const kept = all.filter((pair) => {
+    const raw = pair.split('=')[0];
+    let name = raw;
+    try { name = decodeURIComponent(raw.replace(/\+/g, ' ')); } catch { /* as written */ }
+    return !drop(name);
+  });
+  if (kept.length === all.length) return url;
+  return parts[1] + (kept.length > 0 ? `?${kept.join('&')}` : '') + (parts[3] ?? '');
+}
+
 /**
  * Get referrer data
  */

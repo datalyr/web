@@ -20,6 +20,25 @@ export const FAST_PAGEVIEW_KEY = 'dl_fast_pageview';
  *  (switch off, or privacy mode strict) reaches every visitor within this time. */
 export const FAST_PAGEVIEW_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
+/**
+ * consent_tools "on" has its own record and a longer life: a config answer without the
+ * key means "not known right now" (the server may answer before it has read the switch),
+ * and following the visitor's banner must not depend on that. Each answer that says
+ * exactly true starts the 7 days again; an answer that says false removes the record.
+ * 7 days: covers a visitor who comes back every week, and Safari deletes storage
+ * written by scripts after 7 days without a visit anyway.
+ */
+export const CONSENT_TOOLS_KEY = 'dl_consent_tools';
+export const CONSENT_TOOLS_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface RememberedConsentTools {
+  v: 1;
+  ws: string;
+  at: number;
+  /** The consent_rules that came with it. */
+  rules?: Record<string, string>;
+}
+
 interface RememberedFastPageView {
   v: 1;
   ws: string;
@@ -32,7 +51,7 @@ interface RememberedFastPageView {
   fpv?: boolean;
   /** extra_link_signals was on. */
   els?: boolean;
-  /** consent_tools was on. */
+  /** consent_tools was on (read only when CONSENT_TOOLS_KEY has no record: see there). */
   ct?: boolean;
   /** browser_bot_drop was on. */
   bd?: boolean;
@@ -68,13 +87,33 @@ export function extraLinkSignalsRemembered(workspaceId: string, now: number = Da
   }
 }
 
-/** True when the last config this browser saw (recently, same workspace) had consent_tools on. */
-export function consentToolsRemembered(workspaceId: string, now: number = Date.now()): boolean {
+/** The consent_tools "on" this browser last saw for the workspace (7 days), or null. */
+export function rememberedConsentTools(workspaceId: string, now: number = Date.now()): { at: number; rules?: Record<string, string> } | null {
   try {
-    const saved = readRemembered(workspaceId, now);
-    return !!saved && saved.ct === true;
+    const saved = storage.get(CONSENT_TOOLS_KEY, null) as RememberedConsentTools | null;
+    if (saved && typeof saved === 'object' && saved.v === 1 && saved.ws === workspaceId && typeof saved.at === 'number') {
+      const age = now - saved.at;
+      if (age >= 0 && age <= CONSENT_TOOLS_MAX_AGE_MS) return { at: saved.at, rules: saved.rules };
+    }
+    // Written by 1.11.0 or earlier: part of the 12-hour record.
+    const old = readRemembered(workspaceId, now);
+    return old?.ct === true ? { at: old.at } : null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+/** Remember "on", forget it on an explicit answer that is not true, keep it when the config does not say. */
+function rememberConsentTools(workspaceId: string, remote: SdkRemoteConfig, now: number): void {
+  const answer = remote.consent_tools;
+  const unknown = answer === undefined || answer === null;
+  const kept = unknown ? rememberedConsentTools(workspaceId, now) : answer === true ? { at: now, rules: remote.consent_rules } : null;
+  if (kept) {
+    const value: RememberedConsentTools = { v: 1, ws: workspaceId, at: kept.at };
+    if (kept.rules && typeof kept.rules === 'object') value.rules = kept.rules;
+    storage.set(CONSENT_TOOLS_KEY, value);
+  } else if (storage.get(CONSENT_TOOLS_KEY, null) !== null) {
+    storage.remove(CONSENT_TOOLS_KEY);
   }
 }
 
@@ -123,6 +162,7 @@ export function rememberFastFirstPageView(
 ): void {
   try {
     if (!remote || typeof remote !== 'object') return; // no config arrived: keep what is stored
+    rememberConsentTools(workspaceId, remote, now); // before the record below is replaced
     const strict = remote.privacyMode === 'strict';
     const fpv = remote.fast_first_pageview === true && !strict;
     const els = remote.extra_link_signals === true;
