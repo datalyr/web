@@ -27,6 +27,32 @@
  * Updates are seen at once through a wrapped dataLayer.push (polling stays as
  * the fallback).
  *
+ * A Google `update` is the visitor's answer; a `default` is only what applies
+ * until then. The last call decides, except that a later default never lifts a
+ * denied update.
+ *
+ * Banners report "no" before the visitor has chosen, too. Each tool's documented
+ * signal says whether the visitor has answered (now or on an earlier visit):
+ *
+ * | Tool         | answered when                                                              |
+ * |--------------|----------------------------------------------------------------------------|
+ * | OneTrust     | IsAlertBoxClosed() is true (API not there: the OptanonAlertBoxClosed cookie) |
+ * | Cookiebot    | hasResponse is true                                                        |
+ * | Usercentrics | a service has an explicit "no" in its history                              |
+ * | CookieYes    | isUserActionCompleted is true (or its cookie says action:yes)              |
+ * | Didomi       | it reports no status at all before a choice                                |
+ *
+ * A purpose denied without an answer (a banner not answered, or a Google default
+ * with no denied update) is listed in `unanswered`: it is held exactly like a
+ * denial (`false`), but the SDK erases nothing until a refusal. Whatever the
+ * signal says, a banner's refusal event, or a "no" after its own "yes" on this
+ * page, is a refusal.
+ *
+ * A denied Google `update` already in the dataLayer when the watch starts is also
+ * only held: some banners send one on every load before any choice, and nothing tells
+ * the two apart. It is a refusal when a granted `update` came before it, or when it
+ * arrives later on the page.
+ *
  * A supported banner that is on the page and, by its own signal, still needs an
  * answer here is reported by `pending()` (a tool without that signal yet: by
  * `waiting()`, on the page with no answer); the SDK then holds marketing destinations until it answers.
@@ -45,8 +71,14 @@
 import type { ConsentConfig } from './types';
 
 export type ConsentPurposes = { analytics?: boolean; marketing?: boolean };
+type Purpose = keyof ConsentPurposes;
+const PURPOSES: Purpose[] = ['analytics', 'marketing'];
 /** A detected answer plus which tools gave it (comma separated). */
-export type DetectedConsent = ConsentPurposes & { source?: string };
+export type DetectedConsent = ConsentPurposes & {
+  source?: string;
+  /** Purposes that are false without any choice by the visitor yet (held, nothing erased). */
+  unanswered?: Array<keyof ConsentPurposes>;
+};
 
 export interface ConsentDetector {
   name: string;
@@ -54,6 +86,10 @@ export interface ConsentDetector {
   read(): ConsentPurposes | null;
   /** The tool is on the page (script or global) but has not answered yet. */
   waiting?(): boolean;
+  /** The watch starts: whatever the tool has said so far was said before it. */
+  start?(): void;
+  /** Purposes read() reports as false without any choice by the visitor. */
+  unanswered?(): Array<keyof ConsentPurposes>;
   /**
    * Waiting, and the tool's own signal says consent is required here and not
    * given yet (event marker and browser holding). False when the tool
@@ -61,8 +97,11 @@ export interface ConsentDetector {
    * Without such a signal (tool not loaded yet), waiting() decides.
    */
   pending?(): boolean;
-  /** Subscribe to the tool's change signal; returns an unsubscribe (best effort). */
-  listen?(onChange: () => void): () => void;
+  /**
+   * Subscribe to the tool's change signal; returns an unsubscribe (best effort).
+   * `refused`: purposes the visitor refused, when the event itself says so.
+   */
+  listen?(onChange: (refused?: Purpose[]) => void): () => void;
 }
 
 type AnyWindow = Window & Record<string, any>;
@@ -90,8 +129,17 @@ function waitingFor(globals: string[], src: RegExp, read: () => ConsentPurposes 
   try { return read() === null; } catch { return true; }
 }
 
-function onWindowEvents(names: string[], target: EventTarget, onChange: () => void): () => void {
-  const handler = () => onChange();
+/** The purposes an answer denies. */
+const denied = (answer: ConsentPurposes | null): Purpose[] => PURPOSES.filter((key) => answer?.[key] === false);
+
+function onWindowEvents(
+  names: string[], target: EventTarget, onChange: (refused?: Purpose[]) => void, refusedBy?: (event: any) => Purpose[],
+): () => void {
+  const handler = (event: Event) => {
+    let refused: Purpose[] = [];
+    try { refused = refusedBy?.(event) ?? []; } catch { /* only a change signal */ }
+    onChange(refused);
+  };
   for (const name of names) target.addEventListener(name, handler);
   return () => { for (const name of names) target.removeEventListener(name, handler); };
 }
@@ -105,6 +153,14 @@ export const oneTrust: ConsentDetector = {
     // Legacy numeric/custom group ids only: unknown (not denied); the next source decides.
     if (![...active].some((g) => /^C000\d$/.test(g))) return null;
     return { analytics: active.has('C0002'), marketing: active.has('C0004') };
+  },
+  // https://developer.onetrust.com/onetrust/docs/javascript-api (IsAlertBoxClosed)
+  unanswered() {
+    const ot = w().OneTrust;
+    const closed = ot && typeof ot.IsAlertBoxClosed === 'function'
+      ? ot.IsAlertBoxClosed() === true
+      : /(?:^|;\s*)OptanonAlertBoxClosed=[^;]/.test(document.cookie);
+    return closed ? [] : denied(oneTrust.read());
   },
   waiting() {
     // Answered = any active groups string (even legacy ids): only "not loaded yet" waits.
@@ -121,7 +177,9 @@ export const oneTrust: ConsentDetector = {
     return true;
   },
   listen(onChange) {
-    const off = onWindowEvents(['OneTrustGroupsUpdated'], window, onChange);
+    // OTConsentApplied: the visitor's choice is stored, so what is denied now was refused.
+    const off = onWindowEvents(['OneTrustGroupsUpdated', 'OTConsentApplied'], window, onChange,
+      (e) => (e.type === 'OTConsentApplied' ? denied(oneTrust.read()) : []));
     let live = true;
     try {
       const ot = w().OneTrust;
@@ -139,6 +197,8 @@ export const cookiebot: ConsentDetector = {
     const out = { analytics: bool(consent.statistics), marketing: bool(consent.marketing) };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
+  // https://www.cookiebot.com/en/developer/ (hasResponse)
+  unanswered() { return w().Cookiebot?.hasResponse === true ? [] : denied(cookiebot.read()); },
   waiting() { return waitingFor(['Cookiebot'], /consent\.cookiebot\.(com|eu)/i, () => cookiebot.read()); },
   pending() {
     if (!cookiebot.waiting!()) return false;
@@ -151,11 +211,13 @@ export const cookiebot: ConsentDetector = {
     return true;
   },
   listen(onChange) {
-    return onWindowEvents(['CookiebotOnAccept', 'CookiebotOnDecline', 'CookiebotOnConsentReady', 'CookiebotOnLoad'], window, onChange);
+    return onWindowEvents(['CookiebotOnAccept', 'CookiebotOnDecline', 'CookiebotOnConsentReady', 'CookiebotOnLoad'], window, onChange,
+      (e) => (e.type === 'CookiebotOnDecline' ? PURPOSES : []));
   },
 };
 
 const UC_ANALYTICS = new Set(['statistics', 'analytics', 'performance']);
+const ucSlug = (key: Purpose) => (slug: string): boolean => (key === 'analytics' ? UC_ANALYTICS.has(slug) : slug === 'marketing');
 export const usercentrics: ConsentDetector = {
   name: 'usercentrics',
   read() {
@@ -169,8 +231,19 @@ export const usercentrics: ConsentDetector = {
       if (group.length === 0) return undefined;
       return group.every((s: any) => s.consent?.status === true);
     };
-    const out = { analytics: purpose((slug) => UC_ANALYTICS.has(slug)), marketing: purpose((slug) => slug === 'marketing') };
+    const out = { analytics: purpose(ucSlug('analytics')), marketing: purpose(ucSlug('marketing')) };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
+  },
+  // https://docs.usercentrics.com/#/cmp-v2-ui-api (a service's consent.history).
+  // isConsentRequired() is not used: it is also false where no banner is shown, with
+  // services off by default and nobody asked.
+  unanswered() {
+    const uc = w().UC_UI;
+    const refused = (key: Purpose) => uc.getServicesBaseInfo().some((s: any) =>
+      typeof s?.categorySlug === 'string' && ucSlug(key)(s.categorySlug) && s.consent?.status !== true
+      && Array.isArray(s.consent?.history)
+      && s.consent.history.some((h: any) => h?.type === 'explicit' && h.status === false));
+    return denied(usercentrics.read()).filter((key) => !refused(key));
   },
   waiting() { return waitingFor(['UC_UI'], /usercentrics\.eu/i, () => usercentrics.read()); },
   pending() {
@@ -180,9 +253,19 @@ export const usercentrics: ConsentDetector = {
     return true;
   },
   listen(onChange) {
-    return onWindowEvents(['ucEvent', 'UC_UI_CMP_EVENT', 'UC_UI_INITIALIZED'], window, onChange);
+    return onWindowEvents(['ucEvent', 'UC_UI_CMP_EVENT', 'UC_UI_INITIALIZED'], window, onChange,
+      (e) => (e.type === 'UC_UI_CMP_EVENT' && e.detail?.type === 'DENY_ALL' ? PURPOSES : []));
   },
 };
+
+function cookieYesAnswered(): boolean {
+  try {
+    const get = w().getCkyConsent;
+    if (typeof get === 'function' && get()?.isUserActionCompleted === true) return true;
+  } catch { /* fall back to the cookie */ }
+  // CookieYes' own consent cookie records a response as `action:yes`.
+  try { return /(?:^|;\s*)cookieyes-consent=[^;]*action:yes/.test(document.cookie); } catch { return false; }
+}
 
 export const cookieYes: ConsentDetector = {
   name: 'cookieyes',
@@ -194,19 +277,18 @@ export const cookieYes: ConsentDetector = {
     const out = { analytics: bool(categories.analytics), marketing: bool(categories.advertisement) };
     return out.analytics === undefined && out.marketing === undefined ? null : out;
   },
+  // https://www.cookieyes.com/documentation/retrieving-consent-data-using-api-getckyconsent/ (isUserActionCompleted)
+  unanswered() { return cookieYesAnswered() ? [] : denied(cookieYes.read()); },
   waiting() { return waitingFor(['getCkyConsent'], /cookieyes\.com/i, () => cookieYes.read()); },
   pending() {
-    if (!cookieYes.waiting!()) return false;
-    try {
-      const get = w().getCkyConsent;
-      if (typeof get === 'function' && get()?.isUserActionCompleted === true) return false;
-    } catch { /* fall back to the cookie */ }
-    // CookieYes' own consent cookie records a response as `action:yes`.
-    try { if (/(?:^|;\s*)cookieyes-consent=[^;]*action:yes/.test(document.cookie)) return false; } catch { /* no cookie access */ }
-    return true;
+    return cookieYes.waiting!() && !cookieYesAnswered();
   },
   listen(onChange) {
-    return onWindowEvents(['cookieyes_consent_update', 'cookieyes_banner_load'], document, onChange);
+    return onWindowEvents(['cookieyes_consent_update', 'cookieyes_banner_load'], document, onChange, (e) => {
+      const rejected = e.type === 'cookieyes_consent_update' ? e.detail?.rejected : null;
+      if (!Array.isArray(rejected)) return [];
+      return PURPOSES.filter((key) => rejected.includes(key === 'analytics' ? 'analytics' : 'advertisement'));
+    });
   },
 };
 
@@ -248,32 +330,63 @@ export const didomi: ConsentDetector = {
   },
 };
 
+type GoogleState = Record<string, string>;
+
+/** The dataLayer entries that were there when the watch started (see the file header). */
+let googleBefore = new WeakSet<object>();
+
+/**
+ * Each consent type's value now, its last 'update' value, and whether a denied
+ * update was the visitor's refusal, from the calls in window.dataLayer.
+ */
+function googleConsentCalls(): { state: GoogleState; updates: GoogleState; refused: Record<string, boolean> } {
+  const calls = { state: {} as GoogleState, updates: {} as GoogleState, refused: {} as Record<string, boolean> };
+  const dl = w().dataLayer;
+  if (!Array.isArray(dl)) return calls;
+  for (const entry of dl) {
+    if (!entry || typeof entry !== 'object' || typeof (entry as any).length !== 'number') continue;
+    const e = entry as any;
+    if (e[0] !== 'consent' || (e[1] !== 'default' && e[1] !== 'update') || !e[2] || typeof e[2] !== 'object') continue;
+    // Regional entries (EEA-only default, etc.): the SDK does not know the
+    // visitor's country, so they never apply globally. Skipped.
+    if (e[2].region !== undefined) continue;
+    for (const key of ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization']) {
+      const value = e[2][key];
+      if (value !== 'granted' && value !== 'denied') continue;
+      if (e[1] === 'update') {
+        calls.refused[key] = value === 'denied'
+          && (calls.refused[key] === true || calls.updates[key] === 'granted' || !googleBefore.has(e));
+        calls.updates[key] = value;
+      }
+      calls.state[key] = calls.updates[key] === 'denied' ? 'denied' : value;
+    }
+  }
+  return calls;
+}
+
 /** Google consent mode: the gtag('consent', 'default' | 'update', {...}) calls in window.dataLayer, in order. */
 export const googleConsentMode: ConsentDetector = {
   name: 'google_consent_mode',
   read() {
-    const dl = w().dataLayer;
-    if (!Array.isArray(dl)) return null;
-    const state: Record<string, string> = {};
-    let seen = false;
-    for (const entry of dl) {
-      if (!entry || typeof entry !== 'object' || typeof (entry as any).length !== 'number') continue;
-      const e = entry as any;
-      if (e[0] !== 'consent' || (e[1] !== 'default' && e[1] !== 'update') || !e[2] || typeof e[2] !== 'object') continue;
-      // Regional entries (EEA-only default, etc.): the SDK does not know the
-      // visitor's country, so they never apply globally. Skipped.
-      if (e[2].region !== undefined) continue;
-      for (const key of ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization']) {
-        const value = e[2][key];
-        if (value === 'granted' || value === 'denied') { state[key] = value; seen = true; }
-      }
-    }
-    if (!seen) return null;
+    const { state } = googleConsentCalls();
     const out: ConsentPurposes = {};
     if (state.analytics_storage) out.analytics = state.analytics_storage === 'granted';
     if (state.ad_storage === 'denied' || state.ad_user_data === 'denied') out.marketing = false;
     else if (state.ad_storage === 'granted') out.marketing = true;
     return out.analytics === undefined && out.marketing === undefined ? null : out;
+  },
+  start() {
+    googleBefore = new WeakSet();
+    const dl = w().dataLayer;
+    if (Array.isArray(dl)) for (const entry of dl) if (entry && typeof entry === 'object') googleBefore.add(entry);
+  },
+  unanswered() {
+    const { refused } = googleConsentCalls();
+    const answer = googleConsentMode.read();
+    const out: Array<keyof ConsentPurposes> = [];
+    if (answer?.analytics === false && !refused.analytics_storage) out.push('analytics');
+    if (answer?.marketing === false && !refused.ad_storage && !refused.ad_user_data) out.push('marketing');
+    return out;
   },
   /**
    * Sees gtag('consent', ...) at once: wraps window.dataLayer.push, calling the
@@ -317,15 +430,28 @@ function combine(answers: ConsentPurposes[], key: keyof ConsentPurposes): boolea
   return any;
 }
 
-/** The detected answer from every tool on the page right now. */
+/**
+ * The detected answer from every tool on the page right now. `refused`: the
+ * visitor is already known to have refused this purpose in this banner.
+ */
 export function detectConsent(
   banners: ConsentDetector[] = CONSENT_BANNERS,
   google: ConsentDetector = googleConsentMode,
+  refused: (banner: string, key: Purpose) => boolean = () => false,
 ): DetectedConsent {
-  const read = banners.map((d) => ({ name: d.name, answer: readSafe(d) }))
-    .filter((r): r is { name: string; answer: ConsentPurposes } => !!r.answer);
+  const open = (d: ConsentDetector, answer: ConsentPurposes | null): Purpose[] => {
+    if (!d.unanswered) return [];
+    // A signal that breaks is not an answer: hold, erase nothing.
+    try { return d.unanswered(); } catch { return denied(answer); }
+  };
+  const read = banners.map((d) => ({ d, name: d.name, answer: readSafe(d) }))
+    .filter((r): r is { d: ConsentDetector; name: string; answer: ConsentPurposes } => !!r.answer)
+    .map((r) => ({ ...r, open: open(r.d, r.answer) }));
   const answers = read.map((r) => r.answer);
   const gcm = readSafe(google);
+  let googleUnanswered: Array<keyof ConsentPurposes> = [];
+  try { googleUnanswered = google.unanswered?.() ?? []; } catch { /* counts as an answer */ }
+  const unanswered: Array<keyof ConsentPurposes> = [];
   const out: DetectedConsent = {};
   const sources = new Set<string>();
   for (const key of ['analytics', 'marketing'] as const) {
@@ -333,14 +459,19 @@ export function detectConsent(
     if (fromBanners !== undefined) {
       out[key] = fromBanners;
       for (const r of read) if (typeof r.answer[key] === 'boolean') sources.add(r.name);
+      // One banner the visitor did refuse in is enough for a refusal.
+      const no = read.filter((r) => r.answer[key] === false);
+      if (no.length > 0 && no.every((r) => r.open.includes(key) && !refused(r.name, key))) unanswered.push(key);
     } else if (gcm && gcm[key] !== undefined) {
       out[key] = gcm[key];
       sources.add(google.name);
+      if (gcm[key] === false && googleUnanswered.includes(key)) unanswered.push(key);
     }
   }
   // Banners in their list order, then Google consent mode.
   const ordered = [...read.map((r) => r.name), google.name].filter((name) => sources.has(name));
   if (ordered.length > 0) out.source = ordered.join(',');
+  if (unanswered.length > 0) out.unanswered = unanswered;
   return out;
 }
 
@@ -397,7 +528,23 @@ export function watchConsentTools(
   let last = JSON.stringify([{}, false]);
   let current: DetectedConsent = {};
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let recheck: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
+  // Per banner and purpose: it said yes on this page, or the visitor refused.
+  const granted = new Set<string>();
+  const refusals = new Set<string>();
+  const refused = (name: string, key: Purpose) => refusals.has(`${name}:${key}`);
+  /** A "no" after the same banner's "yes" is a withdrawal, whatever its signal says; a "yes" ends a refusal. */
+  const noteChoices = () => {
+    for (const d of banners) {
+      const answer = readSafe(d);
+      for (const key of PURPOSES) {
+        const id = `${d.name}:${key}`;
+        if (answer?.[key] === true) { granted.add(id); refusals.delete(id); }
+        else if (answer?.[key] === false && granted.has(id)) refusals.add(id);
+      }
+    }
+  };
 
   // A banner on the page that has not answered: waiting, until it answers or the cap.
   // Not bounded by the cap: a banner that never answers keeps marketing unmet
@@ -414,9 +561,19 @@ export function watchConsentTools(
     for (const d of [...banners, google]) {
       if (!d.listen || subscribed.has(d.name) || !onPage(d)) continue;
       subscribed.add(d.name);
-      try { unsubscribe.push(d.listen(check)); } catch { /* polling still reads it */ }
+      try {
+        unsubscribe.push(d.listen((keys) => {
+          if (stopped) return;
+          for (const key of keys ?? []) refusals.add(`${d.name}:${key}`);
+          check();
+          // Once more: a tool can fire its event just before its "answered" signal is set.
+          if (recheck) clearTimeout(recheck);
+          recheck = setTimeout(check, CONSENT_POLL_FAST_MS);
+        }));
+      } catch { /* polling still reads it */ }
     }
-    const next = detectConsent(banners, google);
+    noteChoices();
+    const next = detectConsent(banners, google, refused);
     const key = JSON.stringify([next, waiting()]);
     if (key === last) return;
     last = key;
@@ -436,6 +593,7 @@ export function watchConsentTools(
     timer = setTimeout(() => { check(); schedule(); }, elapsed < CONSENT_POLL_FAST_FOR_MS ? CONSENT_POLL_FAST_MS : CONSENT_POLL_SLOW_MS);
   };
 
+  try { google.start?.(); } catch { /* every denied update then counts as a refusal */ }
   check();
   schedule();
   return {
@@ -446,6 +604,7 @@ export function watchConsentTools(
     stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);
+      if (recheck) clearTimeout(recheck);
       for (const off of unsubscribe) { try { off(); } catch { /* ignore */ } }
     },
   };
