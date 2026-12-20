@@ -345,6 +345,7 @@ class Datalyr {
       // default (no consent signal) so behavior is unchanged for the common case; false only on
       // an explicit decline (Shopify marketing:false / setConsent marketing|sale=false).
       marketingAllowed: () => this.consentAllowsMarketing(),
+      marketingUnanswered: () => this.heldForAnswer('marketing'),
       // extra_link_signals switch: on once a /container-scripts config said exactly true.
       extraLinkSignals: () => this.extraLinkSignals,
       // Bypass our SPA wrapper when removing the one-time profile parameter,
@@ -367,11 +368,11 @@ class Datalyr {
 
     // Gate the queue by the FULL tracking policy (opt-out + analytics consent + DNT +
     // GPC) so a returning opted-out / DNT / GPC visitor's persisted events don't drain.
-    this.queue.setEnabled(this.shouldTrack());
+    this.gateQueue();
     // also give the offline drain a LIVE consent gate. setEnabled above is latched to
     // a fail-open value while Shopify's customerPrivacy loads async; a returning declined
     // visitor fires no visitorConsentCollected event, so the drain must re-check per run.
-    this.queue.setConsentCheck(() => this.shouldTrack());
+    this.queue.setConsentCheck(() => this.gateQueue());
 
     // FIXED (ISSUE-01): Start async initialization immediately but don't block constructor
     // This allows encryption to initialize before any events are tracked
@@ -1647,7 +1648,7 @@ class Datalyr {
     // Re-enable only if the full policy now allows (analytics consent + DNT/GPC), not
     // merely because opt-out was lifted — otherwise a GPC/DNT visitor's persisted
     // events would start draining again. (Pixels / auto-identify resume on next load.)
-    this.queue.setEnabled(this.shouldTrack());
+    this.gateQueue();
     // (P3): opt-in → persist the in-memory anon id now (see onShopifyConsentChanged).
     if (this.shouldTrack()) this.identity.enablePersistence();
     this.session.refreshStoredRecord();
@@ -1684,9 +1685,8 @@ class Datalyr {
     // (analytics consent + opt-out + DNT/GPC), and on withdrawal purge buffered events
     // too — mirroring optOut — so events captured before withdrawal can't drain if
     // consent is later re-granted.
-    const allowed = this.shouldTrack();
-    this.queue.setEnabled(allowed);
-    if (!allowed) {
+    const allowed = this.gateQueue();
+    if (!allowed && !this.heldForAnswer('analytics')) {
       this.queue.clear();
       this.queue.clearOffline();
       // mirror optOut() on analytics withdrawal. Previously setConsent tore down the
@@ -1696,7 +1696,7 @@ class Datalyr {
       // on non-Shopify CMP installs). Destroy it and purge PII at rest. (Auto-identify
       // resumes on the next page load if consent is re-granted, matching optOut/optIn.)
       this.purgeAfterAnalyticsWithdrawal();
-    } else {
+    } else if (allowed) {
       // (P3): grant → persist the in-memory anon id now (see onShopifyConsentChanged).
       this.identity.enablePersistence();
     }
@@ -1717,7 +1717,7 @@ class Datalyr {
     // after withdrawal, and the server still reads the stamped client_reference_id).
     if (!this.consentAllowsMarketing()) {
       this.disposeMarketingLinkDecorators();
-      this.attribution?.forgetSeenTwclid();
+      if (!this.heldForAnswer('marketing')) this.attribution?.forgetSeenTwclid();
     }
 
     // consent_tools: an explicit answer may meet a held destination's rule.
@@ -2481,23 +2481,7 @@ class Datalyr {
       viewport_height: window.innerHeight
     });
 
-    // Consent travels with the event so downstream profile enrichment and ad
-    // postbacks enforce the decision that applied at occurrence time. The SDK
-    // snapshot is authoritative over caller properties.
-    const consentSnapshot: Record<string, boolean> = { ...(this.consent ?? {}) };
-    const shopifyAnalytics = this.shopifyAnalyticsConsent();
-    const shopifyMarketing = this.shopifyMarketingConsent();
-    if (typeof shopifyAnalytics === 'boolean') consentSnapshot.analytics = shopifyAnalytics;
-    if (typeof shopifyMarketing === 'boolean') consentSnapshot.marketing = shopifyMarketing;
-    if (Object.keys(consentSnapshot).length > 0) eventData.consent = consentSnapshot;
-    // consent_tools: the consent answer goes in its own field; `consent` above is
-    // unchanged (server senders read it). Each purpose is the SDK's final answer
-    // by the same precedence as the destination gate (setConsent > Shopify >
-    // banner > Google consent mode). Only when a consent tool is on the page.
-    if (this.consentTools) {
-      const marker = this.consentDetectedField();
-      if (marker) eventData.consent_detected = marker;
-    }
+    this.stampConsent(eventData);
 
     // Create payload using snake_case only (matches backend API and production script)
     const identityFields = this.identity.getIdentityFields();
@@ -2546,6 +2530,50 @@ class Datalyr {
     };
 
     return payload;
+  }
+
+  /**
+   * Consent travels with the event so downstream profile enrichment and ad
+   * postbacks enforce the decision that applied at occurrence time. The SDK
+   * snapshot is authoritative over caller properties.
+   */
+  private stampConsent(eventData: Record<string, any>): void {
+    const consentSnapshot: Record<string, boolean> = { ...(this.consent ?? {}) };
+    const shopifyAnalytics = this.shopifyAnalyticsConsent();
+    const shopifyMarketing = this.shopifyMarketingConsent();
+    if (typeof shopifyAnalytics === 'boolean') consentSnapshot.analytics = shopifyAnalytics;
+    if (typeof shopifyMarketing === 'boolean') consentSnapshot.marketing = shopifyMarketing;
+    if (Object.keys(consentSnapshot).length > 0) eventData.consent = consentSnapshot;
+    // consent_tools: the consent answer goes in its own field; `consent` above is
+    // unchanged (server senders read it). Each purpose is the SDK's final answer
+    // by the same precedence as the destination gate (setConsent > Shopify >
+    // banner > Google consent mode). Only when a consent tool is on the page.
+    if (this.consentTools) {
+      const marker = this.consentDetectedField();
+      if (marker) eventData.consent_detected = marker;
+    }
+  }
+
+  /**
+   * Open, hold or close the queue by the full tracking policy; returns whether
+   * tracking is allowed. Events held since before the visitor answered leave with
+   * that answer: the current consent, and no click ids or ad cookies without marketing.
+   */
+  private gateQueue(): boolean {
+    const allowed = this.shouldTrack();
+    if (allowed && this.queue.isHeld()) {
+      const marketing = this.consentAllowsMarketing();
+      this.queue.updatePageEvents((event) => {
+        const data = event.event_data as Record<string, any>;
+        this.stampConsent(data);
+        if (marketing) return;
+        this.attribution.stripMarketingSignals(data);
+        if (data.external_ids && typeof data.external_ids === 'object') delete data.external_ids.klaviyo;
+      });
+    }
+    if (this.heldForAnswer('analytics')) this.queue.hold();
+    else this.queue.setEnabled(allowed);
+    return allowed;
   }
 
   /**
@@ -2631,6 +2659,21 @@ class Datalyr {
   }
 
   /**
+   * The purpose is off only because of a Google consent mode default the visitor
+   * has not answered: everything waits, and nothing stored earlier is erased. Any
+   * other "no" (a refusal, opt-out, setConsent, Shopify, DNT, GPC) is not a hold.
+   */
+  private heldForAnswer(key: 'analytics' | 'marketing'): boolean {
+    return this.detectedDenies(key) && this.detectedConsent.unanswered?.includes(key) === true
+      && (key === 'analytics' ? this.shouldTrack(false) : this.consentAllowsMarketing(false));
+  }
+
+  /** The detected tool decides for analytics and the visitor refused (not an unanswered default). */
+  private analyticsRefused(): boolean {
+    return this.detectedDenies('analytics') && !this.detectedConsent.unanswered?.includes('analytics');
+  }
+
+  /**
    * consent_tools destination gate: the destination's rule against the effective
    * consent; while a supported banner is on the page but has not answered (and
    * nobody else answered marketing), rules that need marketing are not met.
@@ -2705,9 +2748,9 @@ class Datalyr {
         });
         starting = false;
         if (this.initialized && this.queue && !this.shouldTrack()) {
-          this.queue.setEnabled(false);
+          this.gateQueue();
           // Switched on after start with the banner already withdrawn: same purge as setConsent().
-          if (this.detectedDenies('analytics')) {
+          if (this.analyticsRefused()) {
             this.queue.clear();
             this.queue.clearOffline();
             this.purgeAfterAnalyticsWithdrawal();
@@ -2771,12 +2814,14 @@ class Datalyr {
    * landing page view, container, auto-identify, held destinations); a denial
    * stops and clears the queue, email capture and link decoration. The
    * container itself is not torn down: its destinations are held per rule.
+   * A Google default with no answer yet (heldForAnswer) only pauses: nothing is
+   * cleared or purged, and a grant resumes it on this page.
    */
   private onDetectedConsentChanged(): void {
     if (!this.initialized) return;
     try {
-      const allowed = this.shouldTrack();
-      this.queue.setEnabled(allowed);
+      const allowed = this.gateQueue();
+      const held = this.heldForAnswer('analytics');
       if (allowed) this.identity.enablePersistence();
       this.session.refreshStoredRecord();
       if (allowed && this.initialPageViewReady) this.startLateTrackedFeatures();
@@ -2792,21 +2837,22 @@ class Datalyr {
         } else {
           this.trackInitialPageViewOnce();
         }
-      } else {
+      } else if (!held) {
         this.queue.clear();
         this.queue.clearOffline();
         // The banner withdrew analytics: the same purge as a setConsent() withdrawal.
-        if (this.detectedDenies('analytics')) this.purgeAfterAnalyticsWithdrawal();
+        if (this.analyticsRefused()) this.purgeAfterAnalyticsWithdrawal();
       }
       const marketing = this.consentAllowsMarketing();
+      const marketingHeld = this.heldForAnswer('marketing');
       if ((!allowed || !marketing) && this.autoIdentify) {
         this.autoIdentify.destroy();
         this.autoIdentify = undefined;
-        this.autoIdentifyStopped = true;
+        this.autoIdentifyStopped = !((allowed || held) && (marketing || marketingHeld));
       }
       if (!marketing) {
         this.disposeMarketingLinkDecorators();
-        this.attribution?.forgetSeenTwclid();
+        if (!marketingHeld) this.attribution?.forgetSeenTwclid();
       }
       void this.container?.releaseHeldDestinations();
       this.log('Detected consent changed:', this.detectedConsent);
@@ -3103,8 +3149,7 @@ class Datalyr {
   }
 
   private onShopifyConsentChanged(): void {
-    const allowed = this.shouldTrack();
-    this.queue.setEnabled(allowed);
+    const allowed = this.gateQueue();
     // (P3): a mid-session grant must persist the in-memory anon id NOW — otherwise a
     // visitor declined at init keeps a memory-only id and this session's events land under a
     // visitor_id that vanishes on the next page load. Idempotent.
@@ -3132,7 +3177,7 @@ class Datalyr {
         this.trackInitialPageViewOnce();
       }
     }
-    if (!allowed) {
+    if (!allowed && !this.heldForAnswer('analytics')) {
       // Mirror setConsent() withdrawal: purge buffered events so events captured
       // before the decline can't drain if consent is later re-granted.
       this.queue.clear();
@@ -3147,7 +3192,7 @@ class Datalyr {
     if ((!allowed || marketingBlocked) && this.autoIdentify) {
       this.autoIdentify.destroy();
       this.autoIdentify = undefined;
-      this.autoIdentifyStopped = true;
+      this.autoIdentifyStopped = marketingBlocked || !this.heldForAnswer('analytics');
     }
 
     // Same caveat as setConsent(): an already-injected pixel global (fbq/gtag/ttq)
@@ -3159,7 +3204,7 @@ class Datalyr {
     // X-1: marketing withdrawn (Shopify decline) → stop stamping Stripe/CC outbound links.
     if (!this.consentAllowsMarketing()) {
       this.disposeMarketingLinkDecorators();
-      this.attribution?.forgetSeenTwclid();
+      if (!this.heldForAnswer('marketing')) this.attribution?.forgetSeenTwclid();
     }
 
     // Grant direction: cart-attribute stamping is cheap and idempotent (merges via

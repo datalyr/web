@@ -75,6 +75,8 @@ export class EventQueue {
   private offlineProcessing = false; // FIXED: re-entrancy guard for processOfflineQueue
   private inFlight: IngestEventPayload[] = []; // FIXED: batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
   private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
+  private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
+  private pageEvents = new WeakSet<IngestEventPayload>(); // events queued by this page (not loaded from storage)
   private consentCheck?: () => boolean; // live consent gate re-evaluated at DRAIN time (not just the latched `enabled`)
   private rateLimitedUntil = 0; // FIXED (429): skip flush/drain until the server's Retry-After window passes
   // permanent drops used to be invisible — a debug-gated log line and
@@ -155,6 +157,8 @@ export class EventQueue {
       this.log('Duplicate event suppressed:', eventName);
       return;
     }
+
+    this.pageEvents.add(event);
 
     // Critical events (purchase/signup/lead/…) send immediately, bypassing the batch.
     // persist the event to the offline queue BEFORE the first send and remove it
@@ -697,7 +701,11 @@ export class EventQueue {
     // in-flight _flush (or critical-event send) that FAILS after optOut() has purged
     // the offline queue would re-write the PII-bearing event to storage AFTER the
     // purge. Gating here (a persistence sink, not just the send sinks) closes it.
-    if (!this.enabled) return;
+    if (!this.enabled) {
+      // Held for an answer: a failed batch goes back to memory, never to storage.
+      if (this.held && events) this.queue.unshift(...events);
+      return;
+    }
 
     // This early return used to `return` outright — losing the batch, because
     // _flush() has ALREADY spliced these events out of the live queue before calling
@@ -824,7 +832,17 @@ export class EventQueue {
   private saveOfflineQueue(): void {
     // Defense-in-depth twin of the moveToOfflineQueue gate: never write PII to disk
     // for a disabled (opted-out) queue.
-    if (!this.enabled) return;
+    if (!this.enabled) {
+      // Held for an answer: nothing new is stored, but delivered events still leave
+      // storage, or a later page would send them a second time.
+      if (this.held) {
+        const stored = this.readStoredOffline();
+        const left = stored.filter(e => !this.settledIds.has(e.event_id));
+        if (left.length === 0) storage.remove(this.OFFLINE_QUEUE_KEY);
+        else if (left.length < stored.length) storage.set(this.OFFLINE_QUEUE_KEY, left);
+      }
+      return;
+    }
     this.persistOffline(this.offlineQueue);
   }
 
@@ -890,7 +908,7 @@ export class EventQueue {
     // via setEnabled). Mirrors the withdrawal purge in optOut()/setConsent().
     if (this.consentCheck && this.consentCheck() === false) {
       this.enabled = false;
-      this.clearOffline();
+      if (!this.held) this.clearOffline();
       return;
     }
     if (Date.now() < this.rateLimitedUntil) return; // FIXED (429): honor Retry-After window
@@ -1186,6 +1204,25 @@ export class EventQueue {
    */
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+    this.held = false;
+  }
+
+  /**
+   * Stop sending and storing until the visitor answers, keeping what is already
+   * queued. setEnabled(true) sends it; a refusal clears it (clear / clearOffline).
+   */
+  hold(): void {
+    this.enabled = false;
+    this.held = true;
+  }
+
+  isHeld(): boolean {
+    return this.held;
+  }
+
+  /** Run `update` on every unsent event this page queued (its consent may have changed since). */
+  updatePageEvents(update: (event: IngestEventPayload) => void): void {
+    for (const event of [...this.queue, ...this.offlineQueue]) if (this.pageEvents.has(event)) update(event);
   }
 
   /**

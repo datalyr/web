@@ -163,11 +163,14 @@ export class AttributionManager {
   // returns false ONLY on an explicit decline (Shopify marketing:false / setConsent
   // marketing|sale=false), and is re-evaluated per event so a later grant restores capture.
   private marketingAllowedFn?: () => boolean;
+  private marketingUnansweredFn?: () => boolean;
 
   constructor(options: {
     attributionWindow?: number;
     trackedParams?: string[];
     marketingAllowed?: () => boolean;
+    /** Marketing is held only until the visitor answers: use nothing, but erase nothing stored earlier. */
+    marketingUnanswered?: () => boolean;
     replaceVisibleUrl?: (url: string) => void;
     /** extra_link_signals switch (live; read per capture). Absent = off. */
     extraLinkSignals?: () => boolean;
@@ -176,6 +179,7 @@ export class AttributionManager {
     // Merge default tracked params with user-provided ones
     this.trackedParams = [...this.DEFAULT_TRACKED_PARAMS, ...(options.trackedParams || [])];
     this.marketingAllowedFn = options.marketingAllowed;
+    this.marketingUnansweredFn = options.marketingUnanswered;
     this.replaceVisibleUrl = options.replaceVisibleUrl;
     this.extraLinkSignalsFn = options.extraLinkSignals;
   }
@@ -227,6 +231,7 @@ export class AttributionManager {
   /** Called once encryption is ready. The short TTL only bridges async init or
    * a reload before the landing event is queued; it is not a profile cache. */
   async hydrateKlaviyoProfileBinding(): Promise<void> {
+    if (this.isMarketingUnanswered()) return; // left in storage for after the answer
     const now = Date.now();
     if (!this.klaviyoSessionToken) {
       const kept = await storage.getEncrypted(AttributionManager.KLAVIYO_SESSION_TOKEN_KEY, null);
@@ -311,7 +316,7 @@ export class AttributionManager {
   klaviyoSessionTokenFor(eventName: string, sessionId: string, now = Date.now()): string | null {
     if (!this.klaviyoSessionTokenEnabled || !AttributionManager.KLAVIYO_SESSION_EVENTS.has(eventName)) return null;
     const kept = this.klaviyoSessionToken;
-    if (!kept) return null;
+    if (!kept || this.isMarketingUnanswered()) return null;
     if (!this.isMarketingAllowed() || !sessionId || (kept.expiresAt !== null && !(kept.expiresAt > now))
       || (kept.sessionId !== null && kept.sessionId !== sessionId)) {
       this.dropKlaviyoSessionToken();
@@ -326,6 +331,7 @@ export class AttributionManager {
 
   /** One-shot binding for the next queued event. */
   consumeKlaviyoProfileBinding(): string | null {
+    if (this.isMarketingUnanswered()) return null;
     if (!this.isMarketingAllowed()) this.pendingKlaviyoProfileId = null;
     const profileId = this.pendingKlaviyoProfileId;
     this.pendingKlaviyoProfileId = null;
@@ -334,6 +340,10 @@ export class AttributionManager {
   }
 
   // default (no predicate / no signal) = allowed → byte-identical to prior behavior.
+  private isMarketingUnanswered(): boolean {
+    return this.marketingUnansweredFn?.() === true;
+  }
+
   private isMarketingAllowed(): boolean {
     return this.marketingAllowedFn ? this.marketingAllowedFn() !== false : true;
   }
@@ -934,7 +944,7 @@ export class AttributionManager {
   getAttributionData(): Record<string, any> {
     // A marketing decline (Shopify, setConsent, or one already in force at load) must not
     // leave the seen-twclid record at rest.
-    if (!this.isMarketingAllowed()) this.forgetSeenTwclid();
+    if (!this.isMarketingAllowed() && !this.isMarketingUnanswered()) this.forgetSeenTwclid();
     const firstTouch = this.getFirstTouch();
     const lastTouch = this.getLastTouch();
     const journey = this.getJourney();
@@ -1074,19 +1084,22 @@ export class AttributionManager {
     // ad_id/placement/site_source_name) stay too, deliberately: they identify the AD, not
     // the person — exactly the same class as utm_campaign, which has always stayed. Live predicate → a later grant restores
     // them on the next event. Synthesis of _fbp/_fbc was already skipped in captureAdCookies.
-    if (!this.isMarketingAllowed()) {
-      const marketingKeys = [
-        ...this.CLICK_IDS,
-        ...Object.values(this.CLICK_ID_ALIASES),
-        ...this.EXTRA_CLICK_IDS,
-        ...this.EXTRA_NON_EVIDENCE_IDS,
-        'clickId', 'clickIdType',
-        ...this.MARKETING_COOKIES,
-      ];
-      for (const k of marketingKeys) delete result[k];
-    }
+    if (!this.isMarketingAllowed()) this.stripMarketingSignals(result);
 
     return result;
+  }
+
+  /** Remove click ids and ad cookies from an event's data. */
+  stripMarketingSignals(data: Record<string, any>): void {
+    const marketingKeys = [
+      ...this.CLICK_IDS,
+      ...Object.values(this.CLICK_ID_ALIASES),
+      ...this.EXTRA_CLICK_IDS,
+      ...this.EXTRA_NON_EVIDENCE_IDS,
+      'clickId', 'clickIdType',
+      ...this.MARKETING_COOKIES,
+    ];
+    for (const k of marketingKeys) delete data[k];
   }
 
   /**

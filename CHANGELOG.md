@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.1
+
+- Consent banners (`consent_tools`): a Google consent mode `default` of `denied` is now read as a question the visitor has not answered yet, not as a withdrawal. Before, the default ran the withdrawal purge: the stored first and last touch, journey and user id were erased even when the visitor granted a moment later, and a default that arrived after the script also dropped the queued first page view. Now nothing is sent, no new event is stored, ad pixels, email capture, link decoration and session replay stay off, and what was stored earlier is kept. On a grant the waiting events are sent once, with the consent answer given (and without click ids and ad cookies when marketing is refused). They wait in memory only, so they are lost if the page is left without an answer.
+- A refusal still erases everything as before: an `update` to `denied` (with or without an earlier grant), a supported banner's "no", `setConsent()`, `optOut()` or a Shopify decline. A `default` of `granted` after an `update` to `denied` no longer lifts the refusal. With `consent_tools` off, nothing changes.
+
 ## 1.11.0
 
 Minor version. Every new feature below is off until its remote switch (or init option) turns it on. Two fixes have no switch: the attribution touch timestamp stays off events (#36), and the managed Google tag stub fix with the Google Ads conversion id (#44). The destination pixels module (`dl.pixels`) now holds Snap, Pinterest, Reddit and Microsoft UET; it loads only when a pixel is configured, and its size guard is 12 KB gzip.

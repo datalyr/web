@@ -1,0 +1,373 @@
+/**
+ * consent_tools and Google consent mode: a `denied` DEFAULT is a question the
+ * visitor has not answered yet. Sending, new storage and pixels are held, but
+ * nothing stored earlier is erased and the first page view goes out on a grant.
+ * A `denied` UPDATE, or a supported banner's "no", is a refusal: it still purges.
+ */
+export {}; // module scope
+
+type SdkModule = typeof import('./index');
+
+function loadSdk(): SdkModule {
+  let sdk!: SdkModule;
+  jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    sdk = require('./index') as SdkModule;
+  });
+  return sdk;
+}
+
+const WS = 'ws-consent-default';
+const DENIED = { ad_storage: 'denied', analytics_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' };
+const GRANTED = { ad_storage: 'granted', analytics_storage: 'granted', ad_user_data: 'granted', ad_personalization: 'granted' };
+const TOUCHES = ['dl_dl_first_touch', 'dl_dl_last_touch'];
+const STORED = [...TOUCHES, 'dl_dl_journey', 'dl_dl_user_id'];
+
+const config = {
+  workspaceId: WS,
+  enableFingerprinting: false,
+  enablePerformanceTracking: false,
+  trackPageViews: true,
+  trackSPA: false,
+  stripeCheckoutSessions: false,
+  inAppHandoff: false,
+  maxRetries: 0,
+  flushInterval: 10 * 60 * 1000, // tests flush themselves
+};
+
+function gtag(..._args: unknown[]): void {
+  // eslint-disable-next-line prefer-rest-params
+  (window as any).dataLayer.push(arguments);
+}
+async function settle(): Promise<void> {
+  for (let i = 0; i < 30; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+jest.setTimeout(30000);
+
+describe('a Google consent mode default is not a withdrawal', () => {
+  const originalFetch = global.fetch;
+  let instance: any;
+  let fbq: jest.Mock;
+  let sent: any[];
+  let remote: Record<string, unknown>;
+  let ingest: () => Promise<any>;
+
+  beforeEach(() => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    fbq = jest.fn();
+    (window as any).fbq = fbq;
+    (window as any).dataLayer = [];
+    sent = [];
+    remote = { consent_tools: true };
+    ingest = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '' });
+    global.fetch = jest.fn(async (url: string, init?: any) => {
+      if (String(url).includes('/container-scripts')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ scripts: [], pixels: { meta: { enabled: true, pixel_id: '1045217738333459' } }, config: remote }),
+        };
+      }
+      const response = await ingest();
+      if (response.ok && init?.body) sent.push(...(JSON.parse(init.body).batch ?? JSON.parse(init.body).events ?? []));
+      return response;
+    }) as unknown as typeof fetch;
+    window.history.replaceState(null, '', '/landing?utm_source=newsletter&utm_campaign=spring&fbclid=click1');
+  });
+
+  afterEach(() => {
+    instance?.destroy();
+    instance = undefined;
+    global.fetch = originalFetch;
+    for (const key of ['fbq', '_fbq', 'datalyr', 'dataLayer', 'OptanonActiveGroups', 'Shopify']) delete (window as any)[key];
+    document.head.innerHTML = '';
+    document.body.innerHTML = '';
+    document.cookie.split(';').forEach((c) => { document.cookie = `${c.split('=')[0].trim()}=; max-age=0; path=/`; });
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState(null, '', '/');
+    jest.restoreAllMocks();
+  });
+
+  async function start(extra: Record<string, unknown> = {}, before?: (i: any) => void): Promise<void> {
+    instance = loadSdk().createDatalyrInstance();
+    before?.(instance);
+    instance.init({ ...config, ...extra });
+    await instance.ready();
+    await settle();
+  }
+  /** What a page load after a recent one has in storage: the remembered switch and earlier touches. */
+  function returning(): void {
+    const touch = { source: 'google', medium: 'cpc', campaign: 'first', timestamp: Date.now(), captured_at: Date.now(), expires_at: Date.now() + 1e9 };
+    localStorage.setItem('dl_dl_fast_pageview', JSON.stringify({ v: 1, ws: WS, at: Date.now(), strict: false, fpv: false, els: false, ct: true }));
+    for (const key of TOUCHES) localStorage.setItem(key, JSON.stringify(touch));
+    localStorage.setItem('dl_dl_journey', JSON.stringify([touch]));
+    localStorage.setItem('dl_dl_user_id', 'acct_1');
+  }
+  const deliver = async (): Promise<void> => { await instance.flush(); await settle(); };
+  const views = () => sent.filter((e) => e.event_name === 'pageview');
+  const pixelViews = () => fbq.mock.calls.filter((c) => c[0] === 'trackSingle' && c[2] === 'PageView');
+  const kept = (keys: string[]) => keys.filter((key) => localStorage.getItem(key) !== null);
+
+  test('default before the script, then a grant: touches kept, one page view, one pixel page view', async () => {
+    gtag('consent', 'default', { ...DENIED, wait_for_update: 500 });
+    await start();
+    await deliver();
+    expect(kept(TOUCHES)).toEqual(TOUCHES);
+    expect(views()).toHaveLength(0);
+    expect(fbq).not.toHaveBeenCalledWith('init', expect.anything(), expect.anything());
+    gtag('consent', 'update', GRANTED);
+    await settle();
+    await deliver();
+    expect(kept(TOUCHES)).toEqual(TOUCHES);
+    expect(views()).toHaveLength(1);
+    expect(views()[0].event_data).toMatchObject({ utm_source: 'newsletter', fbclid: 'click1',
+      consent_detected: { analytics: true, marketing: true, source: 'google_consent_mode' } });
+    expect(pixelViews()).toHaveLength(1);
+  });
+
+  test('default after the script, then a grant: the queued first page view is held, then sent once', async () => {
+    await start();
+    gtag('consent', 'default', DENIED);
+    await settle();
+    await deliver();
+    expect(views()).toHaveLength(0);
+    expect(kept(TOUCHES)).toEqual(TOUCHES);
+    gtag('consent', 'update', GRANTED);
+    await settle();
+    await deliver();
+    expect(views()).toHaveLength(1);
+    expect(views()[0].event_data.consent_detected).toEqual({ analytics: true, marketing: true, source: 'google_consent_mode' });
+    expect(pixelViews()).toHaveLength(1);
+  });
+
+  test('returning visitor (switch remembered): a default, then a grant, erases nothing', async () => {
+    returning();
+    gtag('consent', 'default', DENIED);
+    await start();
+    instance.track('signup');
+    await deliver();
+    expect(sent).toHaveLength(0);
+    expect(kept(STORED)).toEqual(STORED);
+    gtag('consent', 'update', GRANTED);
+    await settle();
+    await deliver();
+    expect(views()).toHaveLength(1);
+    expect(kept(STORED)).toEqual(STORED);
+    expect(JSON.parse(localStorage.getItem('dl_dl_first_touch')!).campaign).toBe('first');
+  });
+
+  test('a banner that never answers: nothing sent, parked or erased', async () => {
+    returning();
+    await start();
+    gtag('consent', 'default', DENIED);
+    await settle();
+    instance.track('signup');
+    await deliver();
+    await instance.queue.forceFlush(true); // the page is left
+    expect(sent).toHaveLength(0);
+    expect(localStorage.getItem('dl_dl_offline_queue')).toBeNull();
+    expect(kept(STORED)).toEqual(STORED);
+  });
+
+  test('a send that fails while the default holds keeps the event in memory only, then sends it on a grant', async () => {
+    let fail!: (error: Error) => void;
+    ingest = () => new Promise((_, reject) => { fail = reject; });
+    await start();
+    void instance.flush();
+    await settle();
+    gtag('consent', 'default', DENIED);
+    fail(new Error('network'));
+    await settle();
+    expect(localStorage.getItem('dl_dl_offline_queue')).toBeNull();
+    ingest = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '' });
+    gtag('consent', 'update', GRANTED);
+    await deliver();
+    expect(views()).toHaveLength(1);
+  });
+
+  test('an earlier offline backlog survives the default, and a critical event delivered meanwhile is not stored again', async () => {
+    let answer!: (response: any) => void;
+    ingest = () => new Promise((resolve) => { answer = resolve; });
+    await start();
+    instance.track('signup'); // stored before the send, removed once delivered
+    await settle();
+    expect(localStorage.getItem('dl_dl_offline_queue')).toContain('signup');
+    const other = { event_id: 'other-tab', event_name: 'lead', event_data: {} };
+    localStorage.setItem('dl_dl_offline_queue', JSON.stringify([other, ...JSON.parse(localStorage.getItem('dl_dl_offline_queue')!)]));
+    gtag('consent', 'default', DENIED);
+    answer({ ok: true, status: 200, json: async () => ({}), text: async () => '' });
+    await settle();
+    expect(JSON.parse(localStorage.getItem('dl_dl_offline_queue')!)).toEqual([other]);
+  });
+
+  test('marketing default denied only: the stored X click record is kept until a refusal', async () => {
+    const seen = JSON.stringify({ v: 'tw1', expires_at: Date.now() + 1e9 });
+    localStorage.setItem('dl_dl_seen_twclid', seen);
+    gtag('consent', 'default', { ad_storage: 'denied', analytics_storage: 'granted' });
+    returning();
+    await start();
+    await deliver();
+    expect(views()).toHaveLength(1);
+    expect(views()[0].event_data.fbclid).toBeUndefined();
+    expect(views()[0].event_data.consent_detected).toMatchObject({ analytics: true, marketing: false });
+    expect(localStorage.getItem('dl_dl_seen_twclid')).toBe(seen);
+    expect(pixelViews()).toHaveLength(0);
+    gtag('consent', 'update', { ad_storage: 'denied' });
+    expect(localStorage.getItem('dl_dl_seen_twclid')).toBeNull();
+  });
+
+  test('auto-identify paused by the default starts again on the grant', async () => {
+    remote = { consent_tools: true, autoIdentify: true };
+    await start();
+    expect(instance.autoIdentify).toBeDefined();
+    gtag('consent', 'default', DENIED);
+    expect(instance.autoIdentify).toBeUndefined();
+    gtag('consent', 'update', GRANTED);
+    await settle();
+    expect(instance.autoIdentify).toBeDefined();
+  });
+
+  test('a site setConsent() about marketing only does not turn the hold into a withdrawal', async () => {
+    returning();
+    await start();
+    gtag('consent', 'default', DENIED);
+    instance.setConsent({ marketing: true });
+    expect(kept(STORED)).toEqual(STORED);
+    gtag('consent', 'update', GRANTED);
+    await settle();
+    await deliver();
+    expect(views()).toHaveLength(1);
+  });
+
+  describe('a real refusal is never weakened', () => {
+    test.each([
+      ['granted, then updated to denied', [['update', GRANTED], ['update', DENIED]]],
+      ['default denied, then updated to denied (no earlier grant)', [['default', DENIED], ['update', DENIED]]],
+      ['updated to denied, then a late default', [['update', DENIED], ['default', GRANTED]]],
+    ])('%s: purged, nothing sent', async (_name, entries) => {
+      returning();
+      await start();
+      for (const [command, state] of entries) gtag('consent', command, state);
+      await settle();
+      await deliver();
+      expect(views()).toHaveLength(0);
+      expect(kept(STORED)).toEqual([]);
+      gtag('consent', 'update', GRANTED); // a later yes does not bring back what was refused
+      await settle();
+      await deliver();
+      expect(views()).toHaveLength(0);
+    });
+
+    test('a granted default never lifts an earlier refusal', async () => {
+      await start();
+      gtag('consent', 'update', DENIED);
+      gtag('consent', 'default', GRANTED);
+      instance.track('signup');
+      await deliver();
+      expect(sent).toHaveLength(0);
+    });
+
+    test('the switch arrives on a page where the visitor already refused: purged', async () => {
+      gtag('consent', 'default', DENIED);
+      gtag('consent', 'update', DENIED);
+      await start();
+      expect(kept(TOUCHES)).toEqual([]);
+    });
+
+    test('a supported banner says no while the default is denied: purged', async () => {
+      returning();
+      gtag('consent', 'default', DENIED);
+      await start();
+      expect(kept(STORED)).toEqual(STORED);
+      (window as any).OptanonActiveGroups = ',C0001,';
+      gtag('consent', 'default', DENIED);
+      await settle();
+      expect(kept(STORED)).toEqual([]);
+    });
+
+    test('the site says no through setConsent() while the default holds: purged', async () => {
+      returning();
+      await start();
+      gtag('consent', 'default', DENIED);
+      instance.setConsent({ analytics: false });
+      expect(kept(STORED)).toEqual([]);
+      instance.setConsent({ analytics: true });
+      await deliver();
+      expect(views()).toHaveLength(0);
+    });
+
+    test('analytics granted, ads refused: the held page view leaves without ad ids and says so', async () => {
+      await start();
+      const before = pixelViews().length; // sent while tracking was still allowed
+      gtag('consent', 'default', DENIED);
+      gtag('consent', 'update', { ...DENIED, analytics_storage: 'granted' });
+      await settle();
+      await deliver();
+      expect(views()).toHaveLength(1);
+      const data = views()[0].event_data;
+      expect(data.consent_detected).toEqual({ analytics: true, marketing: false, source: 'google_consent_mode' });
+      for (const key of ['fbclid', 'clickId', 'clickIdType', '_fbp', '_fbc']) expect(data[key]).toBeUndefined();
+      expect(data.utm_source).toBe('newsletter');
+      expect(pixelViews()).toHaveLength(before);
+    });
+
+    test('Global Privacy Control with a denied default: the queue is cleared as before', async () => {
+      await start();
+      Object.defineProperty(navigator, 'globalPrivacyControl', { value: true, configurable: true });
+      try {
+        gtag('consent', 'default', DENIED);
+        expect(instance.queue.getQueueSize()).toBe(0);
+      } finally {
+        delete (navigator as any).globalPrivacyControl;
+      }
+    });
+  });
+
+  test("Shopify's own answer decides over the default", async () => {
+    let allowed = true;
+    (window as any).Shopify = { customerPrivacy: { analyticsProcessingAllowed: () => allowed, marketingAllowed: () => allowed } };
+    gtag('consent', 'default', DENIED);
+    await start();
+    await deliver();
+    expect(views()).toHaveLength(1);
+    allowed = false;
+    document.dispatchEvent(new Event('visitorConsentCollected'));
+    instance.track('signup');
+    await deliver();
+    expect(sent.filter((e) => e.event_name === 'signup')).toHaveLength(0);
+  });
+
+  test('Shopify with no answer: its consent event does not drop a page view held by the default', async () => {
+    (window as any).Shopify = { customerPrivacy: { currentVisitorConsent: () => ({ analytics: '', marketing: '' }) } };
+    await start({ waitForShopifyConsent: false });
+    gtag('consent', 'default', DENIED);
+    document.dispatchEvent(new Event('visitorConsentCollected'));
+    gtag('consent', 'update', GRANTED);
+    await settle();
+    await deliver();
+    expect(views()).toHaveLength(1);
+  });
+
+  test('a default for some regions only is still ignored', async () => {
+    gtag('consent', 'default', { ...DENIED, region: ['DE', 'FR'] });
+    await start();
+    await deliver();
+    expect(views()).toHaveLength(1);
+    expect(kept(TOUCHES)).toEqual(TOUCHES);
+  });
+
+  test('a denied default repeated after a grant still holds, but erases nothing', async () => {
+    gtag('consent', 'update', GRANTED);
+    await start();
+    gtag('consent', 'default', DENIED);
+    await deliver();
+    expect(views()).toHaveLength(0);
+    expect(kept(TOUCHES)).toEqual(TOUCHES);
+    instance.optIn(); // not an answer to the banner
+    gtag('consent', 'update', GRANTED);
+    await deliver();
+    expect(views()).toHaveLength(1);
+  });
+});

@@ -27,6 +27,12 @@
  * Updates are seen at once through a wrapped dataLayer.push (polling stays as
  * the fallback).
  *
+ * A Google `update` is the visitor's answer; a `default` is only what applies
+ * until then. The last call decides, except that a later default never lifts a
+ * denied update. A purpose denied with no denied update is listed in
+ * `unanswered`: it is held exactly like a denial (`false`), but the SDK erases
+ * nothing until a refusal.
+ *
  * A supported banner that is on the page and, by its own signal, still needs an
  * answer here is reported by `pending()` (a tool without that signal yet: by
  * `waiting()`, on the page with no answer); the SDK then holds marketing destinations until it answers.
@@ -46,7 +52,11 @@ import type { ConsentConfig } from './types';
 
 export type ConsentPurposes = { analytics?: boolean; marketing?: boolean };
 /** A detected answer plus which tools gave it (comma separated). */
-export type DetectedConsent = ConsentPurposes & { source?: string };
+export type DetectedConsent = ConsentPurposes & {
+  source?: string;
+  /** Purposes that are false only through a Google consent mode default: no visitor choice yet. */
+  unanswered?: Array<keyof ConsentPurposes>;
+};
 
 export interface ConsentDetector {
   name: string;
@@ -54,6 +64,8 @@ export interface ConsentDetector {
   read(): ConsentPurposes | null;
   /** The tool is on the page (script or global) but has not answered yet. */
   waiting?(): boolean;
+  /** Purposes read() reports as false without any choice by the visitor. */
+  unanswered?(): Array<keyof ConsentPurposes>;
   /**
    * Waiting, and the tool's own signal says consent is required here and not
    * given yet (event marker and browser holding). False when the tool
@@ -248,32 +260,48 @@ export const didomi: ConsentDetector = {
   },
 };
 
+type GoogleState = Record<string, string>;
+
+/** Each consent type's value now, and its last 'update' value, from the calls in window.dataLayer. */
+function googleConsentCalls(): { state: GoogleState; updates: GoogleState } {
+  const calls: { state: GoogleState; updates: GoogleState } = { state: {}, updates: {} };
+  const dl = w().dataLayer;
+  if (!Array.isArray(dl)) return calls;
+  for (const entry of dl) {
+    if (!entry || typeof entry !== 'object' || typeof (entry as any).length !== 'number') continue;
+    const e = entry as any;
+    if (e[0] !== 'consent' || (e[1] !== 'default' && e[1] !== 'update') || !e[2] || typeof e[2] !== 'object') continue;
+    // Regional entries (EEA-only default, etc.): the SDK does not know the
+    // visitor's country, so they never apply globally. Skipped.
+    if (e[2].region !== undefined) continue;
+    for (const key of ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization']) {
+      const value = e[2][key];
+      if (value !== 'granted' && value !== 'denied') continue;
+      if (e[1] === 'update') calls.updates[key] = value;
+      calls.state[key] = calls.updates[key] === 'denied' ? 'denied' : value;
+    }
+  }
+  return calls;
+}
+
 /** Google consent mode: the gtag('consent', 'default' | 'update', {...}) calls in window.dataLayer, in order. */
 export const googleConsentMode: ConsentDetector = {
   name: 'google_consent_mode',
   read() {
-    const dl = w().dataLayer;
-    if (!Array.isArray(dl)) return null;
-    const state: Record<string, string> = {};
-    let seen = false;
-    for (const entry of dl) {
-      if (!entry || typeof entry !== 'object' || typeof (entry as any).length !== 'number') continue;
-      const e = entry as any;
-      if (e[0] !== 'consent' || (e[1] !== 'default' && e[1] !== 'update') || !e[2] || typeof e[2] !== 'object') continue;
-      // Regional entries (EEA-only default, etc.): the SDK does not know the
-      // visitor's country, so they never apply globally. Skipped.
-      if (e[2].region !== undefined) continue;
-      for (const key of ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization']) {
-        const value = e[2][key];
-        if (value === 'granted' || value === 'denied') { state[key] = value; seen = true; }
-      }
-    }
-    if (!seen) return null;
+    const { state } = googleConsentCalls();
     const out: ConsentPurposes = {};
     if (state.analytics_storage) out.analytics = state.analytics_storage === 'granted';
     if (state.ad_storage === 'denied' || state.ad_user_data === 'denied') out.marketing = false;
     else if (state.ad_storage === 'granted') out.marketing = true;
     return out.analytics === undefined && out.marketing === undefined ? null : out;
+  },
+  unanswered() {
+    const { updates } = googleConsentCalls();
+    const answer = googleConsentMode.read();
+    const out: Array<keyof ConsentPurposes> = [];
+    if (answer?.analytics === false && updates.analytics_storage !== 'denied') out.push('analytics');
+    if (answer?.marketing === false && updates.ad_storage !== 'denied' && updates.ad_user_data !== 'denied') out.push('marketing');
+    return out;
   },
   /**
    * Sees gtag('consent', ...) at once: wraps window.dataLayer.push, calling the
@@ -326,6 +354,9 @@ export function detectConsent(
     .filter((r): r is { name: string; answer: ConsentPurposes } => !!r.answer);
   const answers = read.map((r) => r.answer);
   const gcm = readSafe(google);
+  let googleUnanswered: Array<keyof ConsentPurposes> = [];
+  try { googleUnanswered = google.unanswered?.() ?? []; } catch { /* counts as an answer */ }
+  const unanswered: Array<keyof ConsentPurposes> = [];
   const out: DetectedConsent = {};
   const sources = new Set<string>();
   for (const key of ['analytics', 'marketing'] as const) {
@@ -336,11 +367,13 @@ export function detectConsent(
     } else if (gcm && gcm[key] !== undefined) {
       out[key] = gcm[key];
       sources.add(google.name);
+      if (gcm[key] === false && googleUnanswered.includes(key)) unanswered.push(key);
     }
   }
   // Banners in their list order, then Google consent mode.
   const ordered = [...read.map((r) => r.name), google.name].filter((name) => sources.has(name));
   if (ordered.length > 0) out.source = ordered.join(',');
+  if (unanswered.length > 0) out.unanswered = unanswered;
   return out;
 }
 
