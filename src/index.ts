@@ -25,7 +25,7 @@ import {
   replayEarlyCall,
   type EarlyCall,
 } from './early-queue';
-import { browserBotDropRemembered, metaPixelWatchRemembered, rememberedConsentTools, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { browserBotDropRemembered, metaPixelWatchRemembered, rememberedConsentTools, consentToolsAnswer, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
 import { isAutomatedBrowser } from './browser-bots';
 import { MetaPixelWatch } from './meta-watch';
 import { SendLog } from './send-log';
@@ -189,6 +189,11 @@ class Datalyr {
   // consent_tools (remote switch): consent read from the page's consent banner
   // (consent-tools.ts), held in memory only, below setConsent() and Shopify.
   private consentTools = false;
+  // False while the switch is only remembered from an earlier page: banners are
+  // followed (nothing is sent), but nothing is dropped or erased until this page's
+  // config answer, which may say the switch is off now.
+  private consentToolsConfirmed = true;
+  private switchWaitOver = false; // the page is being left: see awaitingSwitch()
   private consentRules: Record<string, ConsentRule> = {};
   private detectedConsent: DetectedConsent = {};
   // Calls made while a consent banner is unanswered (held-calls.ts). Memory only.
@@ -338,7 +343,10 @@ class Datalyr {
     // consent_tools remembered from a recent config (same store): read the banner
     // before the queue gate below and before any first page view.
     const consentTools = rememberedConsentTools(this.config.workspaceId);
-    if (consentTools) this.setConsentTools(true, consentTools.rules);
+    if (consentTools) {
+      this.consentToolsConfirmed = false;
+      this.setConsentTools(true, consentTools.rules);
+    }
     // browser_bot_drop / meta_pixel_watch remembered (same store): in force for the first page view.
     // Remembered so the check (local: webdriver / user agent) is in force before the
     // config arrives; no pixel (X's twq config page view included) loads before
@@ -557,6 +565,7 @@ class Datalyr {
         // container once consent resolves to allowed (containerGateReached).
         const containerReady = this.startContainer();
         this.containerGateReached = true;
+        if (!containerReady) this.confirmConsentTools(); // no config will come
         if (containerReady) {
           // fast_first_pageview (remembered from an earlier load): the page view
           // goes now instead of after the config fetch. Off = no change.
@@ -858,7 +867,7 @@ class Datalyr {
     });
     this.containerReady = this.container.init().catch(error => {
       this.log('Container initialization failed:', error);
-    });
+    }).then(() => this.confirmConsentTools()); // no config arrived: the remembered switch decides
     return this.containerReady;
   }
 
@@ -2743,7 +2752,7 @@ class Datalyr {
 
     // consent_tools: the page's consent banner, when neither setConsent() nor
     // Shopify answered for analytics. Off = never.
-    if (includeDetected && this.detectedDenies('analytics')) {
+    if (includeDetected && (this.detectedDenies('analytics') || this.awaitingSwitch())) {
       return false;
     }
 
@@ -2804,17 +2813,29 @@ class Datalyr {
    * The purpose is off only because of a question the visitor has not answered (a
    * banner, or a Google consent mode default): everything waits, and nothing stored
    * earlier is erased. Any other "no" (a refusal, opt-out, setConsent, Shopify,
-   * DNT, GPC) is not a hold.
+   * DNT, GPC) is not a hold. While the switch is only remembered, a refusal waits
+   * too (consentToolsConfirmed).
    */
   private heldForAnswer(key: 'analytics' | 'marketing'): boolean {
-    return this.detectedDenies(key) && this.detectedConsent.unanswered?.includes(key) === true
+    return (this.detectedDenies(key) || (key === 'analytics' && this.awaitingSwitch()))
+      && (!this.consentToolsConfirmed || this.detectedConsent.unanswered?.includes(key) === true)
       && (key === 'analytics' ? this.shouldTrack(false)
         : this.consentAllowsMarketing(false) && !isGlobalPrivacyControlEnabled());
   }
 
+  /**
+   * The switch is only remembered, and the banner would take the ad ids out of an event
+   * or mark it as waiting for consent: the event waits for the config, which may say the
+   * switch is off. Not past the page being left.
+   */
+  private awaitingSwitch(): boolean {
+    return this.consentTools && !this.consentToolsConfirmed && !this.switchWaitOver
+      && (this.detectedDenies('marketing') || this.consentDetectedField()?.pending === true);
+  }
+
   /** The detected tool decides for analytics and the visitor refused (not an unanswered question). */
   private analyticsRefused(): boolean {
-    return this.detectedDenies('analytics') && !this.detectedConsent.unanswered?.includes('analytics');
+    return this.detectedDenies('analytics') && this.consentToolsConfirmed && !this.detectedConsent.unanswered?.includes('analytics');
   }
 
   /**
@@ -2872,12 +2893,40 @@ class Datalyr {
   }
 
   /**
-   * The config's consent_tools answer. A config without the key (or no config) does not
-   * know: what is in force stays, including what was remembered at init (fast-pageview.ts).
+   * The config's consent_tools answer (consentToolsAnswer). Not known: what is in
+   * force stays, including what was remembered at init.
    */
   private applyConsentToolsConfig(remote: SdkRemoteConfig | null | undefined): void {
-    const answer = remote?.consent_tools;
-    if (answer !== undefined && answer !== null) this.setConsentTools(answer === true, remote?.consent_rules);
+    const answer = consentToolsAnswer(remote);
+    if (answer !== null) this.setConsentTools(answer, remote?.consent_rules);
+    this.confirmConsentTools();
+  }
+
+  /** The switch is off: events of this page still waiting to be sent leave as if it had never been on. */
+  private unmarkQueuedEvents(): void {
+    this.queue?.updatePageEvents((event) => {
+      const data = event.event_data as Record<string, any>;
+      if (!data.consent_detected) return;
+      delete data.consent_detected;
+      if (this.consentAllowsMarketing()) this.attribution.restoreMarketingSignals(data);
+    });
+  }
+
+  /** The page is being left before its config came: send what waited only for that. */
+  private endSwitchWait(): void {
+    if (this.consentToolsConfirmed || this.switchWaitOver) return;
+    this.switchWaitOver = true;
+    this.gateQueue();
+    this.replayHeldCalls();
+  }
+
+  /** The switch is settled for this page: a refusal read before that now counts as one. */
+  private confirmConsentTools(): void {
+    if (this.consentToolsConfirmed) return;
+    this.consentToolsConfirmed = true;
+    if (this.analyticsRefused() || this.detectedDenies('marketing') || this.heldCalls.length > 0 || this.queue?.isHeld()) {
+      this.onDetectedConsentChanged();
+    }
   }
 
   /**
@@ -2911,6 +2960,7 @@ class Datalyr {
         this.container?.dropHeldEvents();
         const had = Object.keys(this.detectedConsent).length > 0;
         this.detectedConsent = {};
+        this.unmarkQueuedEvents();
         if (had) this.onDetectedConsentChanged();
         else void this.container?.releaseHeldDestinations();
       }
@@ -3582,9 +3632,10 @@ class Datalyr {
     // non-terminal path (response-checked fetch drain that never erases the backlog).
     // The Shopify cart report goes first so the flush carries it (leaving for
     // checkout is when a widget-created cart is last seen).
-    this.unloadHandler = () => { this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.sendLog?.arm(); this.queue.forceFlush(true); if (this.sendLog) this.queue.beaconExtraOnly(); };
+    this.unloadHandler = () => { this.endSwitchWait(); this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.sendLog?.arm(); this.queue.forceFlush(true); if (this.sendLog) this.queue.beaconExtraOnly(); };
     this.visibilityHandler = () => {
       if (document.visibilityState === 'hidden') {
+        this.endSwitchWait();
         this.sendPendingShopifyView();
         this.reportShopifyCartFromCookie();
         this.sendLog?.arm();
@@ -3844,6 +3895,8 @@ class Datalyr {
     this.consentWatch?.stop();
     this.consentWatch = null;
     this.consentTools = false;
+    this.consentToolsConfirmed = true;
+    this.switchWaitOver = false;
     this.consentRules = {};
     this.detectedConsent = {};
     this.botDrop = false;

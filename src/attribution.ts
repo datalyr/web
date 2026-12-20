@@ -1141,9 +1141,8 @@ export class AttributionManager {
     }
   }
 
-  /** Remove click ids and ad cookies from an event's data. */
-  stripMarketingSignals(data: Record<string, any>): void {
-    const marketingKeys = [
+  private marketingKeys(): string[] {
+    return [
       ...this.CLICK_IDS,
       ...Object.values(this.CLICK_ID_ALIASES),
       ...this.EXTRA_CLICK_IDS,
@@ -1151,7 +1150,17 @@ export class AttributionManager {
       'clickId', 'clickIdType',
       ...this.MARKETING_COOKIES,
     ];
-    for (const k of marketingKeys) delete data[k];
+  }
+
+  /** Remove click ids and ad cookies from an event's data. */
+  stripMarketingSignals(data: Record<string, any>): void {
+    for (const k of this.marketingKeys()) delete data[k];
+  }
+
+  /** Put back what stripMarketingSignals() took, where the event has none of its own. */
+  restoreMarketingSignals(data: Record<string, any>): void {
+    const now = this.getAttributionData();
+    for (const k of this.marketingKeys()) if (now[k] !== undefined && !(k in data)) data[k] = now[k];
   }
 
   /**

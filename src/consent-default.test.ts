@@ -769,7 +769,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       localStorage.setItem('dl_dl_consent_tools', JSON.stringify({ v: 1, ws: WS, at, ...(rules ? { rules } : {}) }));
     const remembered = () => JSON.parse(localStorage.getItem('dl_dl_consent_tools') ?? 'null');
 
-    test.each([['no switches', {}], ['null', { consent_tools: null }], ['only another switch', { browser_bot_drop: true }]])(
+    test.each([['no switches', {}], ['null', { consent_tools: null }], ['only keys ingest reads elsewhere', { autoIdentify: false, app_click_signals: true, klaviyoSessionToken: true }]])(
       '%s: the remembered switch still holds', async (_name, config) => {
         returning();
         remote = config as Record<string, unknown>;
@@ -817,6 +817,62 @@ describe('a Google consent mode default is not a withdrawal', () => {
       expect(views()).toHaveLength(1);
       expect(remembered()).toBeNull();
       expect(localStorage.getItem('dl_dl_fast_pageview')).toBeNull();
+    });
+
+    test.each(['fast_first_pageview', 'extra_link_signals', 'browser_bot_drop', 'meta_pixel_watch',
+      'browser_send_log', 'first_party_modules', 'google_tag_gateway'])(
+      'with %s in the answer the switch is off: nothing waits, is lost or is erased', async (other) => {
+        returning();
+        remember(Date.now());
+        remote = { [other]: true };
+        banners.cookiebot.set(false, true);
+        instance = loadSdk().createDatalyrInstance();
+        instance.init(config);
+        instance.track('purchase', { value: 5 });
+        expect(sent).toHaveLength(0);
+        await instance.ready();
+        await settle();
+        await deliver();
+        expect(sent.map((e) => e.event_name).sort()).toEqual(['pageview', 'purchase']);
+        expect(pixelViews()).toHaveLength(1);
+        expect(kept(STORED)).toEqual(STORED);
+        expect(remembered()).toBeNull();
+        banners.cookiebot.set(false, false);
+        banners.cookiebot.event(false); // the banner is not followed any more
+        instance.track('signup');
+        await deliver();
+        expect(sent.map((e) => e.event_name)).toContain('signup');
+        expect(kept(STORED)).toEqual(STORED);
+      });
+
+    test('the page is left before the config: what waited only for the switch is sent', async () => {
+      remember(Date.now());
+      banners.onetrust.set(true, true);
+      (window as any).OptanonActiveGroups = ',C0001,C0002,'; // analytics yes, ads no
+      global.fetch = jest.fn(() => new Promise(() => undefined)) as unknown as typeof fetch;
+      instance = loadSdk().createDatalyrInstance();
+      instance.init(config);
+      instance.track('viewed', { value: 5 });
+      expect(instance.heldCalls).toHaveLength(1);
+      instance.unloadHandler();
+      expect(instance.heldCalls).toHaveLength(0);
+      expect(localStorage.getItem('dl_dl_offline_queue')).toContain('viewed'); // where an unload leaves it without sendBeacon
+    });
+
+    test('the config never arrives: a refusal is followed and purges, as remembered', async () => {
+      returning();
+      remember(Date.now());
+      banners.cookiebot.set(false, true);
+      const answer = global.fetch;
+      global.fetch = jest.fn(async (url: string, init?: any) => {
+        if (String(url).includes('/container-scripts')) throw new Error('network');
+        return answer(url, init);
+      }) as unknown as typeof fetch;
+      await start();
+      instance.track('purchase', { value: 5 });
+      await deliver();
+      expect(sent).toHaveLength(0);
+      expect(kept(STORED)).toEqual([]);
     });
 
     test('a first visit with nothing remembered: off, as before', async () => {
