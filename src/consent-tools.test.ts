@@ -332,7 +332,7 @@ describe('watchConsentTools', () => {
   });
   test('a tool event triggers an immediate re-read', () => {
     jest.useFakeTimers();
-    (window as any).Cookiebot = { consent: { statistics: false, marketing: false } };
+    (window as any).Cookiebot = { hasResponse: true, consent: { statistics: false, marketing: false } };
     const onChange = jest.fn();
     const watch = watchConsentTools(onChange);
     expect(onChange).toHaveBeenCalledWith({ analytics: false, marketing: false, source: 'cookiebot' });
@@ -434,5 +434,86 @@ describe('bannerWaiting (browser holding) follows the same pending check as the 
     expect(bw([{ name: 'fake', read: () => null, waiting: () => true, pending: () => false }])).toBe(false);
     expect(bw([{ name: 'fake', read: () => null, waiting: () => true, pending: () => true }])).toBe(true);
     expect(bw([{ name: 'fake', read: () => null, waiting: () => true }])).toBe(true);
+  });
+});
+
+describe('unanswered: a "no" the visitor has not given', () => {
+  const both = ['analytics', 'marketing'];
+  const none: ConsentDetector = { name: 'g', read: () => null };
+  afterEach(() => { document.cookie = 'OptanonAlertBoxClosed=; max-age=0; path=/'; });
+
+  test('OneTrust without its API: the OptanonAlertBoxClosed cookie decides', () => {
+    (window as any).OptanonActiveGroups = ',C0001,C0002,';
+    expect(oneTrust.unanswered!()).toEqual(['marketing']);
+    document.cookie = 'OptanonAlertBoxClosed=2026-12-01T00:00:00.000Z; path=/';
+    expect(oneTrust.unanswered!()).toEqual([]);
+  });
+
+  test('OneTrust: a consent that expired is asked again, so not an answer', () => {
+    document.cookie = 'OptanonAlertBoxClosed=2024-12-01T00:00:00.000Z; path=/';
+    (window as any).OptanonActiveGroups = ',C0001,';
+    (window as any).OneTrust = { IsAlertBoxClosed: () => false };
+    expect(oneTrust.unanswered!()).toEqual(both);
+  });
+
+  test('Usercentrics asking again: an explicit earlier "no" still counts; no signal (null or a promise) is no answer', () => {
+    const service = (type: string) => ({ categorySlug: 'marketing', consent: { status: false, history: [{ type, status: false }] } });
+    const ui = { isInitialized: () => true, isConsentRequired: (): unknown => true, getServicesBaseInfo: () => [service('explicit')] };
+    (window as any).UC_UI = ui;
+    expect(usercentrics.unanswered!()).toEqual([]);
+    ui.getServicesBaseInfo = () => [service('implicit')];
+    expect(usercentrics.unanswered!()).toEqual(['marketing']);
+    for (const unknown of [null, Promise.resolve(false)]) {
+      ui.isConsentRequired = () => unknown;
+      expect(usercentrics.unanswered!()).toEqual(['marketing']);
+    }
+  });
+
+  test('two banners: one real refusal is a refusal; a broken signal is a hold', () => {
+    const no = (name: string, unanswered?: () => any): ConsentDetector => ({ name, read: () => ({ marketing: false }), unanswered });
+    expect(detectConsent([no('a', () => ['marketing']), no('b')], none).unanswered).toBeUndefined();
+    expect(detectConsent([no('a', () => ['marketing']), no('b', () => ['marketing'])], none).unanswered).toEqual(['marketing']);
+    expect(detectConsent([no('a', () => { throw new Error('x'); })], none).unanswered).toEqual(['marketing']);
+  });
+
+  test('a refusal event counts without the signal; a later yes ends it', () => {
+    jest.useFakeTimers();
+    (window as any).Cookiebot = { consent: { statistics: false, marketing: false } };
+    const onChange = jest.fn();
+    const watch = watchConsentTools(onChange);
+    expect(watch.current().unanswered).toEqual(both);
+    window.dispatchEvent(new Event('CookiebotOnDecline'));
+    expect(watch.current().unanswered).toBeUndefined();
+    (window as any).Cookiebot = { consent: { statistics: true, marketing: true } };
+    window.dispatchEvent(new Event('CookiebotOnAccept'));
+    expect(watch.current()).toEqual({ analytics: true, marketing: true, source: 'cookiebot' });
+    watch.stop();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('OTConsentApplied: what OneTrust denies after the choice was refused', () => {
+    (window as any).OptanonActiveGroups = ',C0001,C0002,';
+    const watch = watchConsentTools(jest.fn());
+    expect(watch.current().unanswered).toEqual(['marketing']);
+    window.dispatchEvent(new Event('OTConsentApplied'));
+    expect(watch.current().unanswered).toBeUndefined();
+    watch.stop();
+  });
+
+  test('after the 30-minute cap, a signal set just after the event is still seen', () => {
+    jest.useFakeTimers();
+    let clock = 0;
+    let closed = false;
+    (window as any).OptanonActiveGroups = ',C0001,';
+    (window as any).OneTrust = { IsAlertBoxClosed: () => closed };
+    const watch = watchConsentTools(jest.fn(), { now: () => clock });
+    clock = CONSENT_POLL_CAP_MS + 1;
+    jest.advanceTimersByTime(5000);
+    window.dispatchEvent(new Event('OneTrustGroupsUpdated'));
+    closed = true;
+    expect(watch.current().unanswered).toEqual(both);
+    jest.advanceTimersByTime(1000);
+    expect(watch.current().unanswered).toBeUndefined();
+    watch.stop();
   });
 });

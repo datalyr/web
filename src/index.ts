@@ -403,6 +403,7 @@ class Datalyr {
     }
 
     this.initialized = true;
+    this.purgeIfAlreadyRefused();
     this.log('SDK initialized');
 
     // Early-call queue: the rest of the queued calls (opt-out / opt-in, then every
@@ -2659,16 +2660,18 @@ class Datalyr {
   }
 
   /**
-   * The purpose is off only because of a Google consent mode default the visitor
-   * has not answered: everything waits, and nothing stored earlier is erased. Any
-   * other "no" (a refusal, opt-out, setConsent, Shopify, DNT, GPC) is not a hold.
+   * The purpose is off only because of a question the visitor has not answered (a
+   * banner, or a Google consent mode default): everything waits, and nothing stored
+   * earlier is erased. Any other "no" (a refusal, opt-out, setConsent, Shopify,
+   * DNT, GPC) is not a hold.
    */
   private heldForAnswer(key: 'analytics' | 'marketing'): boolean {
     return this.detectedDenies(key) && this.detectedConsent.unanswered?.includes(key) === true
-      && (key === 'analytics' ? this.shouldTrack(false) : this.consentAllowsMarketing(false));
+      && (key === 'analytics' ? this.shouldTrack(false)
+        : this.consentAllowsMarketing(false) && !isGlobalPrivacyControlEnabled());
   }
 
-  /** The detected tool decides for analytics and the visitor refused (not an unanswered default). */
+  /** The detected tool decides for analytics and the visitor refused (not an unanswered question). */
   private analyticsRefused(): boolean {
     return this.detectedDenies('analytics') && !this.detectedConsent.unanswered?.includes('analytics');
   }
@@ -2749,13 +2752,8 @@ class Datalyr {
         starting = false;
         if (this.initialized && this.queue && !this.shouldTrack()) {
           this.gateQueue();
-          // Switched on after start with the banner already withdrawn: same purge as setConsent().
-          if (this.analyticsRefused()) {
-            this.queue.clear();
-            this.queue.clearOffline();
-            this.purgeAfterAnalyticsWithdrawal();
-          }
         }
+        if (this.initialized && this.queue) this.purgeIfAlreadyRefused();
       } else {
         this.consentWatch?.stop();
         this.consentWatch = null;
@@ -2769,6 +2767,20 @@ class Datalyr {
     } catch (error) {
       this.log('Consent tools skipped:', error);
     }
+  }
+
+  /**
+   * The visitor had already refused when the SDK started, or when the switch came
+   * on: the same purge as setConsent(). What an unanswered banner kept may still be
+   * stored, e.g. when the banner reloads the page on a refusal.
+   */
+  private purgeIfAlreadyRefused(): void {
+    if (this.analyticsRefused()) {
+      this.queue.clear();
+      this.queue.clearOffline();
+      this.purgeAfterAnalyticsWithdrawal();
+    }
+    if (this.detectedDenies('marketing') && !this.heldForAnswer('marketing')) this.attribution?.forgetSeenTwclid();
   }
 
   /** meta_pixel_watch on / off. Detect only: never blocks or alters a call. */
@@ -2814,7 +2826,7 @@ class Datalyr {
    * landing page view, container, auto-identify, held destinations); a denial
    * stops and clears the queue, email capture and link decoration. The
    * container itself is not torn down: its destinations are held per rule.
-   * A Google default with no answer yet (heldForAnswer) only pauses: nothing is
+   * A banner or Google default with no answer yet (heldForAnswer) only pauses: nothing is
    * cleared or purged, and a grant resumes it on this page.
    */
   private onDetectedConsentChanged(): void {

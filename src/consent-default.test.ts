@@ -1,6 +1,6 @@
 /**
- * consent_tools and Google consent mode: a `denied` DEFAULT is a question the
- * visitor has not answered yet. Sending, new storage and pixels are held, but
+ * consent_tools: a `denied` DEFAULT in Google consent mode, and a banner's "no"
+ * before the visitor has chosen, are questions not answered yet. Sending, new storage and pixels are held, but
  * nothing stored earlier is erased and the first page view goes out on a grant.
  * A `denied` UPDATE, or a supported banner's "no", is a refusal: it still purges.
  */
@@ -80,7 +80,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
     instance?.destroy();
     instance = undefined;
     global.fetch = originalFetch;
-    for (const key of ['fbq', '_fbq', 'datalyr', 'dataLayer', 'OptanonActiveGroups', 'Shopify']) delete (window as any)[key];
+    for (const key of ['fbq', '_fbq', 'datalyr', 'dataLayer', 'OptanonActiveGroups', 'OneTrust', 'Cookiebot', 'UC_UI', 'getCkyConsent', 'Shopify']) delete (window as any)[key];
     document.head.innerHTML = '';
     document.body.innerHTML = '';
     document.cookie.split(';').forEach((c) => { document.cookie = `${c.split('=')[0].trim()}=; max-age=0; path=/`; });
@@ -281,6 +281,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       gtag('consent', 'default', DENIED);
       await start();
       expect(kept(STORED)).toEqual(STORED);
+      (window as any).OneTrust = { IsAlertBoxClosed: () => true };
       (window as any).OptanonActiveGroups = ',C0001,';
       gtag('consent', 'default', DENIED);
       await settle();
@@ -369,5 +370,145 @@ describe('a Google consent mode default is not a withdrawal', () => {
     gtag('consent', 'update', GRANTED);
     await deliver();
     expect(views()).toHaveLength(1);
+  });
+
+  /**
+   * Each banner with a fake of its documented page API. `choose` is the visitor's
+   * choice on the page: state first, then the tool's own event.
+   */
+  type Banner = { set: (yes: boolean, answered: boolean) => void; event: (yes: boolean) => void };
+  const on = (target: EventTarget, name: string, detail?: unknown) => target.dispatchEvent(new CustomEvent(name, { detail }));
+  const banners: Record<string, Banner> = {
+    onetrust: {
+      set: (yes, answered) => {
+        (window as any).OneTrust = { IsAlertBoxClosed: () => answered };
+        (window as any).OptanonActiveGroups = yes ? ',C0001,C0002,C0004,' : ',C0001,';
+      },
+      event: () => on(window, 'OneTrustGroupsUpdated'),
+    },
+    cookiebot: {
+      set: (yes, answered) => { (window as any).Cookiebot = { hasResponse: answered, consent: { statistics: yes, marketing: yes } }; },
+      event: (yes) => on(window, yes ? 'CookiebotOnAccept' : 'CookiebotOnDecline'),
+    },
+    usercentrics: {
+      set: (yes, answered) => {
+        const consent = { status: yes, history: [{ type: answered ? 'explicit' : 'implicit', status: yes }] };
+        (window as any).UC_UI = {
+          isInitialized: () => true, isConsentRequired: () => !answered,
+          getServicesBaseInfo: () => [{ categorySlug: 'statistics', consent }, { categorySlug: 'marketing', consent }],
+        };
+      },
+      event: (yes) => on(window, 'UC_UI_CMP_EVENT', { type: yes ? 'ACCEPT_ALL' : 'DENY_ALL' }),
+    },
+    cookieyes: {
+      set: (yes, answered) => {
+        (window as any).getCkyConsent = () => ({ isUserActionCompleted: answered, categories: { analytics: yes, advertisement: yes } });
+      },
+      event: (yes) => on(document, 'cookieyes_consent_update', yes
+        ? { accepted: ['analytics', 'advertisement'], rejected: [] } : { accepted: [], rejected: ['analytics', 'advertisement'] }),
+    },
+  };
+
+  describe.each(Object.entries(banners))('%s', (name, banner) => {
+    test('unanswered: nothing sent, stored or erased, ad pixel off', async () => {
+      returning();
+      banner.set(false, false);
+      await start();
+      instance.track('signup');
+      await deliver();
+      await instance.queue.forceFlush(true); // the page is left
+      expect(sent).toHaveLength(0);
+      expect(localStorage.getItem('dl_dl_offline_queue')).toBeNull();
+      expect(kept(STORED)).toEqual(STORED);
+      expect(pixelViews()).toHaveLength(0);
+    });
+
+    test('accept: the waiting page view is sent once, earlier touches kept', async () => {
+      returning();
+      banner.set(false, false);
+      await start();
+      banner.set(true, true);
+      banner.event(true);
+      await settle();
+      await deliver();
+      expect(views()).toHaveLength(1);
+      expect(views()[0].event_data.consent_detected).toEqual({ analytics: true, marketing: true, source: name });
+      expect(pixelViews()).toHaveLength(1);
+      expect(kept(STORED)).toEqual(STORED);
+    });
+
+    test('refuse: purged, nothing sent, the events before it stay gone after a later yes', async () => {
+      returning();
+      banner.set(false, false);
+      await start();
+      instance.track('signup');
+      banner.set(false, true);
+      banner.event(false);
+      await settle();
+      await deliver();
+      expect(sent).toHaveLength(0);
+      expect(kept(STORED)).toEqual([]);
+      banner.set(true, true);
+      banner.event(true);
+      await settle();
+      await deliver();
+      expect(sent.filter((e) => e.event_name === 'signup')).toHaveLength(0); // from before the refusal
+    });
+
+    test('returning visitor who refused: purged at once', async () => {
+      returning();
+      banner.set(false, true);
+      await start();
+      await deliver();
+      expect(sent).toHaveLength(0);
+      expect(kept(STORED)).toEqual([]);
+      expect(pixelViews()).toHaveLength(0);
+    });
+
+    test('returning visitor who accepted: sent as usual, nothing erased', async () => {
+      returning();
+      banner.set(true, true);
+      await start();
+      await deliver();
+      expect(views()).toHaveLength(1);
+      expect(pixelViews()).toHaveLength(1);
+      expect(kept(STORED)).toEqual(STORED);
+    });
+
+    test('a yes taken back on the page is a refusal even if the answered signal is off', async () => {
+      returning();
+      banner.set(true, false);
+      await start();
+      banner.set(false, false);
+      on(window, 'OneTrustGroupsUpdated');
+      on(window, 'CookiebotOnLoad');
+      on(window, 'ucEvent');
+      on(document, 'cookieyes_banner_load');
+      await settle();
+      expect(kept(STORED)).toEqual([]);
+    });
+  });
+
+  test("a banner's own signal decides over a Google update it sends before the visitor answers", async () => {
+    returning();
+    banners.onetrust.set(false, false);
+    gtag('consent', 'update', DENIED);
+    await start();
+    expect(kept(STORED)).toEqual(STORED);
+    banners.onetrust.set(false, true);
+    banners.onetrust.event(false);
+    expect(kept(STORED)).toEqual([]);
+  });
+
+  test('Global Privacy Control: an unanswered banner does not keep the stored X click record', async () => {
+    Object.defineProperty(navigator, 'globalPrivacyControl', { value: true, configurable: true });
+    try {
+      localStorage.setItem('dl_dl_seen_twclid', JSON.stringify({ v: 'tw1', expires_at: Date.now() + 1e9 }));
+      banners.cookiebot.set(false, false);
+      await start({ respectGlobalPrivacyControl: false });
+      expect(localStorage.getItem('dl_dl_seen_twclid')).toBeNull();
+    } finally {
+      delete (navigator as any).globalPrivacyControl;
+    }
   });
 });
