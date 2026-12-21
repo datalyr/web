@@ -47,6 +47,10 @@ class PermanentError extends Error {
   }
 }
 
+// The visitor refused while this batch was being sent or waiting to be retried (stop()):
+// it is not sent again, parked or counted as a drop.
+class StoppedError extends Error {}
+
 export class EventQueue {
   private queue: IngestEventPayload[] = [];
   private offlineQueue: IngestEventPayload[] = [];
@@ -75,6 +79,8 @@ export class EventQueue {
   private offlineProcessing = false; // FIXED: re-entrancy guard for processOfflineQueue
   private inFlight: IngestEventPayload[] = []; // FIXED: batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
   private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
+  private generation = 0; // raised by stop(): a batch of an earlier generation is never sent again
+  private sentVisitors = new Set<string>(); // visitor ids whose events this page tried to send (hasSent)
   private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
   private pageEvents = new WeakSet<IngestEventPayload>(); // events queued by this page (not loaded from storage)
   private consentCheck?: () => boolean; // live consent gate re-evaluated at DRAIN time (not just the latched `enabled`)
@@ -352,13 +358,16 @@ export class EventQueue {
     // `inFlight` is always the FRONT `batchSize` of this.queue while flushLock holds
     // (enqueue only pushes to the back; flushLock serializes _flush bodies).
     this.inFlight = events;
+    const generation = this.generation;
 
     try {
       await this.sendBatch(events);
+      if (generation !== this.generation) return; // stop(): the queue was emptied meanwhile
       // SUCCESS: Now it's safe to remove events from queue
       this.queue.splice(0, batchSize);
       this.log(`Successfully sent and removed ${batchSize} events from queue`);
     } catch (error) {
+      if (error instanceof StoppedError) return; // the queue was emptied meanwhile
       this.log('Failed to send batch:', error);
       // make the offline queue the SINGLE owner of these events. Previously
       // they stayed in the live queue AND were copied to the offline queue, so a
@@ -380,14 +389,15 @@ export class EventQueue {
         this.moveToOfflineQueue(events);
       }
     } finally {
-      this.inFlight = [];
+      if (generation === this.generation) this.inFlight = [];
     }
   }
 
   /**
    * Send batch of events
    */
-  private async sendBatch(events: IngestEventPayload[], retries = 0, endpointIndex = 0): Promise<void> {
+  private async sendBatch(events: IngestEventPayload[], retries = 0, endpointIndex = 0, generation = this.generation): Promise<void> {
+    if (generation !== this.generation) throw new StoppedError();
     // 1.9.15: report events this browser had to drop since the last delivered batch.
     // Ingest ignores unknown batch-level keys, so this is safe before ingest reads it.
     const reportedDropped = this.droppedSinceLast;
@@ -429,6 +439,7 @@ export class EventQueue {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeout = controller ? setTimeout(() => controller.abort(), SEND_TIMEOUT_MS) : null;
       let response: Response;
+      this.noteSent(events);
       try {
         response = await fetch(currentEndpoint, {
           method: 'POST',
@@ -495,6 +506,7 @@ export class EventQueue {
         if (reportedDropped > 0) this.clearReportedDrops(reportedDropped);
       }
     } catch (error) {
+      if (generation !== this.generation) throw new StoppedError();
       // A 429 is deliberate backpressure and a 4xx is permanent — do NOT retry either
       // (neither fallback nor backoff). Propagate so the caller routes them correctly
       // (offline queue for 429, drop for permanent). This prevents the retry storm.
@@ -505,7 +517,7 @@ export class EventQueue {
       // Try next fallback endpoint if available
       if (endpointIndex < endpoints.length - 1) {
         this.log(`Failed on ${currentEndpoint}, trying fallback ${endpointIndex + 1}`);
-        return this.sendBatch(events, 0, endpointIndex + 1);
+        return this.sendBatch(events, 0, endpointIndex + 1, generation);
       }
 
       // Retry with exponential backoff on current endpoint
@@ -514,7 +526,7 @@ export class EventQueue {
         this.log(`Retrying batch in ${delay}ms (attempt ${retries + 1}/${this.config.maxRetries})`);
         
         await new Promise(resolve => setTimeout(resolve, delay));
-        return this.sendBatch(events, retries + 1, endpointIndex);
+        return this.sendBatch(events, retries + 1, endpointIndex, generation);
       }
 
       throw error;
@@ -523,8 +535,8 @@ export class EventQueue {
     if (splitAfter413) {
       const mid = Math.ceil(events.length / 2);
       this.log(`Batch of ${events.length} too large (413); sending as ${mid} + ${events.length - mid}`);
-      await this.sendSplitHalf(events.slice(0, mid), endpointIndex);
-      await this.sendSplitHalf(events.slice(mid), endpointIndex);
+      await this.sendSplitHalf(events.slice(0, mid), endpointIndex, generation);
+      await this.sendSplitHalf(events.slice(mid), endpointIndex, generation);
     }
   }
 
@@ -535,9 +547,9 @@ export class EventQueue {
    * propagates: the caller parks the whole batch, and the half already delivered is sent
    * again later under the same event_ids (ingest dedupes on event_id).
    */
-  private async sendSplitHalf(events: IngestEventPayload[], endpointIndex: number): Promise<void> {
+  private async sendSplitHalf(events: IngestEventPayload[], endpointIndex: number, generation: number): Promise<void> {
     try {
-      await this.sendBatch(events, 0, endpointIndex);
+      await this.sendBatch(events, 0, endpointIndex, generation);
     } catch (error) {
       if (error instanceof PermanentError) {
         this.recordDrop(events.length, error.status);
@@ -931,6 +943,7 @@ export class EventQueue {
           this.markSettled(batch);
           this.saveOfflineQueue();
         } catch (error) {
+          if (error instanceof StoppedError) break;
           // a permanently-rejected (4xx) batch must NOT go back to the head —
           // that would block every event behind it forever and hammer ingest every tick.
           // Drop it (already spliced off the front) and keep draining the rest.
@@ -1181,6 +1194,7 @@ export class EventQueue {
         type: 'application/json'
       });
       if (!navigator.sendBeacon(this.config.endpoint, blob)) break;
+      this.noteSent(chunk);
       beaconed += chunk.length;
     }
     this.log(`forceFlush(terminal): beaconed ${beaconed}/${live.length} live events; backlog (${pending.length - live.length}) persisted for next-load drain`);
@@ -1214,6 +1228,31 @@ export class EventQueue {
   hold(): void {
     this.enabled = false;
     this.held = true;
+  }
+
+  /**
+   * A refusal: a batch that failed and waits for its next try is not sent again. (A
+   * request already on its way cannot be called back.)
+   */
+  stop(): void {
+    this.generation++;
+    this.inFlight = []; // no longer the front of the queue: a later yes queues new events there
+  }
+
+  /**
+   * Whether this page tried to send events of this visitor since the last forgetSent().
+   * A failed try counts: the server may still have received it.
+   */
+  hasSent(visitorId: string): boolean {
+    return this.sentVisitors.has(visitorId);
+  }
+
+  forgetSent(): void {
+    this.sentVisitors.clear();
+  }
+
+  private noteSent(events: IngestEventPayload[]): void {
+    for (const event of events) this.sentVisitors.add(event.visitor_id);
   }
 
   isHeld(): boolean {
