@@ -67,7 +67,7 @@ describe('sessionLandingPage', () => {
 
   afterEach(() => {
     while (live.length) live.pop().destroy();
-    for (const key of ['datalyr', 'OptanonActiveGroups', 'OneTrust']) delete (window as any)[key];
+    for (const key of ['Shopify', 'datalyr', 'OptanonActiveGroups', 'OneTrust']) delete (window as any)[key];
     jest.restoreAllMocks();
   });
 
@@ -148,6 +148,7 @@ describe('sessionLandingPage', () => {
     const sdk = await load(ON);
     expect(eventData(sdk).landing_page).toContain('fbclid=CLICK');
     sdk.setConsent({ analytics: true, marketing: false });
+    expect(storedLanding()).toBe('http://localhost/a?utm_source=x'); // at once, not with the next event
     expect(eventData(sdk).landing_page).toBe('http://localhost/a?utm_source=x');
     expect(storedLanding()).toBe('http://localhost/a?utm_source=x');
   });
@@ -168,6 +169,46 @@ describe('sessionLandingPage', () => {
       go('/b');
       expect(eventData(sdk)).not.toHaveProperty('landing_page');
     }
+  });
+
+  test('refused before init on a later page: erased', async () => {
+    go('/a');
+    await load(ON);
+    expect(storedLanding()).toBe('http://localhost/a');
+    await load(ON, (sdk) => sdk.setConsent({ analytics: false }));
+    expect(storedLanding()).toBeNull();
+  });
+
+  test('refused before anything was tracked, then a yes: the first page tracked', async () => {
+    go('/a');
+    const sdk = await load(ON, (i) => i.setConsent({ analytics: false }));
+    expect(storedLanding()).toBe('');
+    go('/b');
+    sdk.setConsent({ analytics: true });
+    expect(eventData(sdk).landing_page).toBe('http://localhost/b');
+  });
+
+  test('Shopify: a decline erases it, ads only takes the click ids out, still loading keeps it', async () => {
+    const answer = { analytics: true, marketing: true };
+    const privacy = { analyticsProcessingAllowed: () => answer.analytics, marketingAllowed: () => answer.marketing };
+    const decide = () => document.dispatchEvent(new Event('visitorConsentCollected'));
+    go('/a?fbclid=CLICK&utm_source=x');
+    (window as any).Shopify = { customerPrivacy: privacy };
+    await load(ON);
+    expect(storedLanding()).toContain('fbclid=CLICK');
+
+    (window as any).Shopify = {}; // the next page, before the privacy API is there
+    await load(ON);
+    expect(storedLanding()).toContain('fbclid=CLICK');
+
+    (window as any).Shopify = { customerPrivacy: privacy };
+    await load(ON);
+    answer.marketing = false;
+    decide();
+    expect(storedLanding()).toBe('http://localhost/a?utm_source=x');
+    answer.analytics = false;
+    decide();
+    expect(storedLanding()).toBeNull();
   });
 
   test('an unanswered banner: nothing kept until the yes, then the page the visitor was on', async () => {

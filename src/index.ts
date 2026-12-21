@@ -423,6 +423,7 @@ class Datalyr {
 
     this.initialized = true;
     this.purgeIfAlreadyRefused();
+    this.syncLandingPage();
     this.log('SDK initialized');
 
     // Early-call queue: the rest of the queued calls (opt-out / opt-in, then every
@@ -709,6 +710,21 @@ class Datalyr {
       this.log('Session landing page skipped:', error);
       return undefined;
     }
+  }
+
+  /**
+   * sessionLandingPage: the stored page follows a consent decision at once, not with the
+   * next event. Analytics refused: erased. Ads refused: its click ids are removed.
+   * A question not answered yet (a banner, Shopify still loading) changes nothing.
+   */
+  private syncLandingPage(): void {
+    if (this.config.sessionLandingPage !== true || !this.session.getLandingPage()) return;
+    if (this.optedOut || this.consent?.analytics === false) return this.session.forgetLandingPage();
+    if (this.shopifyAnalyticsConsent() === false) {
+      if (this.getShopifyCustomerPrivacy()) this.session.forgetLandingPage();
+      return;
+    }
+    if (this.shouldTrack()) this.sessionLandingPage(null);
   }
 
   /**
@@ -1803,6 +1819,7 @@ class Datalyr {
     this.replayHeldCalls();
     if (this.consentTools) void this.container?.releaseHeldDestinations();
 
+    this.syncLandingPage();
     this.log('Consent updated:', consent);
   }
 
@@ -3097,6 +3114,7 @@ class Datalyr {
         if (!marketingHeld) this.attribution?.forgetSeenTwclid();
       }
       void this.container?.releaseHeldDestinations();
+      this.syncLandingPage();
       this.log('Detected consent changed:', this.detectedConsent);
     } catch (error) {
       this.log('Detected consent change failed:', error);
@@ -3460,6 +3478,7 @@ class Datalyr {
     this.maybeTrackShopifyProductView();
     if (this.consentTools) void this.container?.releaseHeldDestinations();
 
+    this.syncLandingPage();
     this.log('Shopify consent collected — analytics allowed:', allowed, '— marketing blocked:', marketingBlocked);
   }
 

@@ -182,9 +182,9 @@ export class SessionManager {
     this.saveSession();
   }
 
-  /** Tracking was refused: drop the page, and do not take a later one for the landing. */
+  /** Tracking was refused: drop the page if one was kept, and do not take a later one for it. */
   forgetLandingPage(): void {
-    if (!this.sessionData || this.sessionData.landingPage == null) return;
+    if (!this.sessionData || !this.sessionData.landingPage) return;
     this.sessionData.landingPage = null;
     this.saveSession();
   }

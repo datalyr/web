@@ -66,7 +66,7 @@ export interface DatalyrConfig {
    * Default: false. When true, events carry `landing_page`: the URL (redacted like `url`)
    * of the first page tracked in the current session, unchanged as the visitor moves on.
    * Left out when that page is not known (a session that was already open when the option
-   * was turned on, or tracking refused earlier in the session). Off = unchanged output.
+   * was turned on, or one whose landing page was erased by a refusal). Off = unchanged output.
    */
   sessionLandingPage?: boolean;
   
