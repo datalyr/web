@@ -60,8 +60,7 @@ describe('final consent record', () => {
   });
 
   afterEach(() => {
-    instance?.destroy();
-    instance = undefined;
+    closePage();
     global.fetch = originalFetch;
     for (const key of ['OptanonActiveGroups', 'OneTrust', 'datalyr']) delete (window as any)[key];
     delete (navigator as any).globalPrivacyControl;
@@ -70,8 +69,15 @@ describe('final consent record', () => {
     jest.restoreAllMocks();
   });
 
-  async function openPage(groups: string, remote: Record<string, unknown> = { consent_tools: true }, extra: Record<string, unknown> = {}): Promise<void> {
+  /** A closed page sends nothing more; in this test its retries would go on into the next one. */
+  function closePage(): void {
+    instance?.queue?.stop();
     instance?.destroy();
+    instance = undefined;
+  }
+
+  async function openPage(groups: string, remote: Record<string, unknown> = { consent_tools: true }, extra: Record<string, unknown> = {}): Promise<void> {
+    closePage();
     (window as any).OptanonActiveGroups = groups;
     global.fetch = jest.fn(async (url: string, init: RequestInit) => {
       if (String(url).includes('/container-scripts')) {

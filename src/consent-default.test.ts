@@ -106,6 +106,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
     localStorage.setItem('dl_dl_user_id', 'acct_1');
   }
   const deliver = async (): Promise<void> => { await instance.flush(); await settle(); };
+  const sentNames = () => sent.map((e) => e.event_name);
   const views = () => sent.filter((e) => e.event_name === 'pageview');
   const pixelViews = () => fbq.mock.calls.filter((c) => c[0] === 'trackSingle' && c[2] === 'PageView');
   const kept = (keys: string[]) => keys.filter((key) => localStorage.getItem(key) !== null);
@@ -476,7 +477,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       expect(kept(STORED)).toEqual(STORED);
     });
 
-    test('refuse: purged, nothing sent, the events before it stay gone after a later yes', async () => {
+    test('refuse: purged, only the refusal sent, the events before it stay gone after a later yes', async () => {
       returning();
       banner.set(false, false);
       await start();
@@ -485,7 +486,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       banner.event(false);
       await settle();
       await deliver();
-      expect(sent).toHaveLength(0);
+      expect(sentNames()).toEqual(['$consent_declined']); // the record of the refusal only
       expect(kept(STORED)).toEqual([]);
       banner.set(true, true);
       banner.event(true);
@@ -499,7 +500,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       banner.set(false, true);
       await start();
       await deliver();
-      expect(sent).toHaveLength(0);
+      expect(sentNames()).toEqual(['$consent_declined']); // the record of the refusal only
       expect(kept(STORED)).toEqual([]);
       expect(pixelViews()).toHaveLength(0);
     });
@@ -650,7 +651,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       gtag('consent', 'update', GRANTED);
       await settle();
       await deliver();
-      expect(names()).toEqual(['pageview']); // the page view of the later yes
+      expect(names()).toEqual(['$consent_declined', 'pageview']); // the refusal, then the page view of the later yes
       expect(views()[0].user_id ?? null).toBeNull();
     });
 
@@ -777,7 +778,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
         await start();
         instance.track('purchase', { value: 5 });
         await deliver();
-        expect(sent).toHaveLength(0);
+        expect(sentNames()).toEqual(['$consent_declined']); // the record of the refusal only
         expect(pixelViews()).toHaveLength(0);
       });
 
@@ -871,7 +872,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       await start();
       instance.track('purchase', { value: 5 });
       await deliver();
-      expect(sent).toHaveLength(0);
+      expect(sentNames()).toEqual(['$consent_declined']); // the record of the refusal only
       expect(kept(STORED)).toEqual([]);
     });
 
