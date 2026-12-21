@@ -269,6 +269,7 @@ class Datalyr {
       enablePerformanceTracking: true,
       enableFingerprinting: true,
       cleanEventProperties: false,
+      sessionLandingPage: false,
       maxRetries: 5,
       retryDelay: 1000,
       maxOfflineQueueSize: 100,
@@ -324,7 +325,8 @@ class Datalyr {
     // anyway). shouldTrack() is computable here (config/opt-out/consent are all set above).
     this.identity = new IdentityManager({ persistNewId: this.shouldTrack(), sessionTimeout: this.config.sessionTimeout });
     // Read live, not copied: a later config fold (applyRemoteConfig) mutates this.config.
-    this.session = new SessionManager(this.config.sessionTimeout, this.config.debug, () => this.config.cleanEventProperties === true);
+    this.session = new SessionManager(this.config.sessionTimeout, this.config.debug, () => this.config.cleanEventProperties === true,
+      () => this.config.sessionLandingPage === true);
     // Only while tracking is allowed: a withdrawal / opt-out must not keep the id at rest.
     this.session.setVisitorIdProvider(() => (this.shouldTrack() ? this.identity.getPersistableAnonymousId() : null));
     this.replayDisabledAtInit = config.replay === false;
@@ -682,6 +684,31 @@ class Datalyr {
     }
     this.eagerAttributionCaptured = true;
     try { this.attributionAt(this.heldLanding, () => this.attribution.getAttributionData()); } catch (e) { this.log('Eager attribution capture failed:', e); }
+    this.sessionLandingPage(this.heldLanding);
+  }
+
+  /**
+   * sessionLandingPage (init option): the first page tracked in this session, for the
+   * event's landing_page. Kept with the session record, so it ends with the session. Only
+   * called where tracking is allowed. Undefined while off or when the page is not known.
+   */
+  private sessionLandingPage(at: CallMoment | null): string | undefined {
+    if (this.config.sessionLandingPage !== true) return undefined;
+    try {
+      const sessionId = this.session.getSessionId();
+      if (at && at.session.session_id !== sessionId) return undefined; // a held call of another session
+      const kept = this.session.getLandingPage();
+      if (typeof kept !== 'string') return undefined;
+      const page = { landing_page: kept || this.attribution.withoutProfileId(this.pageUrls(at).url) };
+      const marketing = this.consentAllowsMarketing();
+      if (!marketing) this.attribution.stripClickIdsFromUrls(page);
+      // Not yet answered: what was stored earlier stays, but is not used.
+      if (!kept || marketing || !this.heldForAnswer('marketing')) this.session.setLandingPage(page.landing_page);
+      return page.landing_page;
+    } catch (error) {
+      this.log('Session landing page skipped:', error);
+      return undefined;
+    }
   }
 
   /**
@@ -1671,6 +1698,7 @@ class Datalyr {
     storage.remove(IDENTIFY_FINGERPRINT_KEY);
     storage.remove('dl_auto_identified_email');
     storage.remove('dl_journey');
+    this.session?.forgetLandingPage();
     // first/last touch hold redacted-but-full landing URLs, referrers and
     // click ids for up to 90 days. reset() has always cleared them; optOut() did
     // not — so an opted-out visitor kept marketing attribution at rest, which is
@@ -1798,6 +1826,7 @@ class Datalyr {
     storage.remove(IDENTIFY_FINGERPRINT_KEY);
     storage.remove('dl_auto_identified_email');
     storage.remove('dl_journey');
+    this.session?.forgetLandingPage();
     // see optOut() — withdrawn analytics consent must not leave 90-day
     // marketing attribution at rest either.
     storage.remove('dl_first_touch');
@@ -2536,6 +2565,8 @@ class Datalyr {
       referrer: redactUrl(document.referrer),
       ...(at?.context ?? this.browserContext())
     });
+    const landingPage = this.sessionLandingPage(at);
+    if (landingPage) assignMissing(eventData, { landing_page: landingPage });
 
     this.stampConsent(eventData);
     if (this.consentTools && !this.consentAllowsMarketing()) this.attribution.stripClickIdsFromUrls(eventData);

@@ -62,6 +62,13 @@ export interface DatalyrConfig {
    * session_page_views include the event that opens a session. Off = unchanged output.
    */
   cleanEventProperties?: boolean;
+  /**
+   * Default: false. When true, events carry `landing_page`: the URL (redacted like `url`)
+   * of the first page tracked in the current session, unchanged as the visitor moves on.
+   * Left out when that page is not known (a session that was already open when the option
+   * was turned on, or tracking refused earlier in the session). Off = unchanged output.
+   */
+  sessionLandingPage?: boolean;
   
   // Retry & Network
   maxRetries?: number;                  // Default: 5
@@ -243,6 +250,8 @@ export interface SessionData {
   events: number;
   duration: number;
   isActive: boolean;
+  /** sessionLandingPage: the session's first tracked page. '' = not seen yet, null = unknown. */
+  landingPage?: string | null;
   /** The visitor id this session belongs to — a recovery copy for when the
    *  browser loses the visitor id but keeps the session (see IdentityManager). */
   visitorId?: string;

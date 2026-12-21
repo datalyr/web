@@ -23,11 +23,15 @@ export class SessionManager {
 
   // cleanEventProperties (init option, read live). Off = the counters and metrics exactly as before.
   private cleanCounters: () => boolean;
+  // sessionLandingPage (init option). Off = nothing about the landing page is kept.
+  private keepLandingPage: () => boolean;
 
-  constructor(timeout = 30 * 60 * 1000, debug = false, cleanCounters: () => boolean = () => false) { // 30 minutes since last activity (1.9.4; GA4/Mixpanel/PostHog default)
+  constructor(timeout = 30 * 60 * 1000, debug = false, cleanCounters: () => boolean = () => false,
+    keepLandingPage: () => boolean = () => false) { // 30 minutes since last activity (1.9.4; GA4/Mixpanel/PostHog default)
     this.sessionTimeout = timeout;
     this.debug = debug;
     this.cleanCounters = cleanCounters;
+    this.keepLandingPage = keepLandingPage;
     this.initSession();
     this.setupActivityMonitor();
   }
@@ -87,6 +91,7 @@ export class SessionManager {
         duration: 0,
         isActive: true
       };
+      if (this.keepLandingPage()) this.sessionData.landingPage = '';
 
       this.saveSession();
       // Issue #25: Increment AFTER session created successfully
@@ -161,6 +166,27 @@ export class SessionManager {
    */
   getSessionData(): SessionData | null {
     return this.sessionData;
+  }
+
+  /**
+   * sessionLandingPage: the session's landing page. '' = this session has not tracked a
+   * page yet; null / undefined = not known (never guess it from a later page).
+   */
+  getLandingPage(): string | null | undefined {
+    return this.sessionData?.landingPage;
+  }
+
+  setLandingPage(url: string): void {
+    if (!this.sessionData || this.sessionData.landingPage === url) return;
+    this.sessionData.landingPage = url;
+    this.saveSession();
+  }
+
+  /** Tracking was refused: drop the page, and do not take a later one for the landing. */
+  forgetLandingPage(): void {
+    if (!this.sessionData || this.sessionData.landingPage == null) return;
+    this.sessionData.landingPage = null;
+    this.saveSession();
   }
 
   /**
