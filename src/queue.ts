@@ -80,7 +80,7 @@ export class EventQueue {
   private inFlight: IngestEventPayload[] = []; // FIXED: batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
   private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
   private generation = 0; // raised by stop(): a batch of an earlier generation is never sent again
-  private sent = false; // this page handed events to the browser to send (hasSent)
+  private sentVisitors = new Set<string>(); // visitor ids whose events this page tried to send (hasSent)
   private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
   private pageEvents = new WeakSet<IngestEventPayload>(); // events queued by this page (not loaded from storage)
   private consentCheck?: () => boolean; // live consent gate re-evaluated at DRAIN time (not just the latched `enabled`)
@@ -389,7 +389,7 @@ export class EventQueue {
         this.moveToOfflineQueue(events);
       }
     } finally {
-      this.inFlight = [];
+      if (generation === this.generation) this.inFlight = [];
     }
   }
 
@@ -439,7 +439,7 @@ export class EventQueue {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeout = controller ? setTimeout(() => controller.abort(), SEND_TIMEOUT_MS) : null;
       let response: Response;
-      this.sent = true;
+      this.noteSent(events);
       try {
         response = await fetch(currentEndpoint, {
           method: 'POST',
@@ -1194,7 +1194,7 @@ export class EventQueue {
         type: 'application/json'
       });
       if (!navigator.sendBeacon(this.config.endpoint, blob)) break;
-      this.sent = true;
+      this.noteSent(chunk);
       beaconed += chunk.length;
     }
     this.log(`forceFlush(terminal): beaconed ${beaconed}/${live.length} live events; backlog (${pending.length - live.length}) persisted for next-load drain`);
@@ -1236,15 +1236,23 @@ export class EventQueue {
    */
   stop(): void {
     this.generation++;
+    this.inFlight = []; // no longer the front of the queue: a later yes queues new events there
   }
 
-  /** Whether this page has sent events since the last forgetSent(). */
-  hasSent(): boolean {
-    return this.sent;
+  /**
+   * Whether this page tried to send events of this visitor since the last forgetSent().
+   * A failed try counts: the server may still have received it.
+   */
+  hasSent(visitorId: string): boolean {
+    return this.sentVisitors.has(visitorId);
   }
 
   forgetSent(): void {
-    this.sent = false;
+    this.sentVisitors.clear();
+  }
+
+  private noteSent(events: IngestEventPayload[]): void {
+    for (const event of events) this.sentVisitors.add(event.visitor_id);
   }
 
   isHeld(): boolean {

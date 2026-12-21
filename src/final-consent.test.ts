@@ -285,6 +285,60 @@ describe('final consent record', () => {
     expect(names()[names().length - 1]).toBe('$consent_declined');
   });
 
+  test('after reset() the new visitor id has sent nothing: nothing is sent', async () => {
+    visitedBefore();
+    await openPage(GRANTED);
+    await instance.flush();
+    instance.reset();
+    requests = [];
+    await choose(REFUSED);
+    expect(requests).toHaveLength(0);
+  });
+
+  test('refused, then accepted while an old batch still waits: only new events, each once', async () => {
+    await openPage(GRANTED, undefined, { maxRetries: 3, retryDelay: 1000, flushInterval: 60_000 });
+    instance.track('old');
+    answer = async () => { throw new TypeError('network'); };
+    const flushed = instance.flush();
+    await settle();
+    answer = ok;
+    await choose(REFUSED);
+    requests = [];
+    await choose(GRANTED);
+    instance.track('new');
+    await flushed;
+    await instance.flush();
+    expect(names().filter((name) => name === 'new')).toHaveLength(1);
+    expect(names()).not.toContain('old');
+  });
+
+  test('page left while that old batch still waits: the new events leave with the beacon', async () => {
+    await openPage(GRANTED, undefined, { maxRetries: 3, retryDelay: 1000, flushInterval: 60_000 });
+    answer = async () => { throw new TypeError('network'); };
+    const flushed = instance.flush();
+    await settle();
+    answer = ok;
+    await choose(REFUSED);
+    await choose(GRANTED);
+    instance.track('new');
+    instance.queue.forceFlush(true);
+    expect(localStorage.getItem('dl_dl_offline_queue')).toContain('"new"');
+    await flushed;
+  });
+
+  test('a critical event waiting to be retried is not sent after the refusal', async () => {
+    await openPage(GRANTED, undefined, { maxRetries: 3, retryDelay: 1000, flushInterval: 60_000 });
+    answer = async () => { throw new TypeError('network'); };
+    instance.track('purchase', { value: 5 });
+    await settle();
+    requests = [];
+    answer = ok;
+    await choose(REFUSED);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(names()).toEqual(['$consent_declined']);
+    expect(localStorage.getItem('dl_dl_offline_queue')).toBeNull();
+  });
+
   test('a batch waiting to be retried is not sent after the refusal', async () => {
     await openPage(GRANTED, undefined, { maxRetries: 3, retryDelay: 1000, flushInterval: 60_000 });
     answer = async () => { throw new TypeError('network'); };

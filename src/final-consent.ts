@@ -2,7 +2,7 @@
  * consent_tools: the one record of a refusal.
  *
  * A consent banner that refuses analytics stops tracking and erases what was stored.
- * If DATALYR already holds data from this browser, the server also has to learn about
+ * If DATALYR may already hold data of this visitor, the server also has to learn about
  * the "no", or an older "yes" stays the newest answer it knows. This sends that answer
  * once: the consent state and the anonymous id it belongs to, nothing about the page,
  * the session or the user, and no cookies.

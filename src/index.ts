@@ -205,8 +205,8 @@ class Datalyr {
   // The landing page, when tracking was held as it loaded (captureLandingAttribution).
   private heldLanding: CallMoment | null = null;
   private consentWatch: { stop: () => void; waiting: () => boolean; pendingSources: () => string[] } | null = null;
-  // The one record of a banner refusal (final-consent.ts), and whether earlier pages
-  // sent something from this browser (a journey was stored when this page opened).
+  // The one record of a banner refusal (final-consent.ts), and whether this visitor was
+  // tracked on earlier pages (a journey was stored when this page opened).
   private finalConsent: FinalConsent | null = null;
   private sentBefore = false;
   // browser_bot_drop (remote switch): events from an automated browser are not sent.
@@ -1423,6 +1423,7 @@ class Datalyr {
       }, () => `anon_${generateUUID()}`);
     }
     this.identity.reset();
+    this.sentBefore = false; // that was the previous visitor id
     this.attribution.resetKlaviyoSessionToken(); // FX-126 verify N3
     this.syncInAppHandoff(); // the URL must not keep the pre-reset visitor id
     // Replay: drop what was recorded for the previous user now; the new recording (new
@@ -2995,21 +2996,22 @@ class Datalyr {
 
   /**
    * The banner refused analytics: stop the retries of what was already being sent and,
-   * when DATALYR has data from this browser and ads are refused too, tell the server
+   * when DATALYR may have data of this visitor and ads are refused too, tell the server
    * once (final-consent.ts). Not when a stronger "no" applies (opt-out, setConsent(),
    * Shopify, DNT, GPC). Never throws: the purge that follows always runs.
    */
   private recordRefusal(): void {
     try {
       this.queue.stop();
-      const hasData = this.sentBefore || this.queue.hasSent();
+      const visitorId = this.identity.getAnonymousId();
+      const hasData = this.sentBefore || this.queue.hasSent(visitorId);
       if (!this.finalConsent || !this.shouldTrack(false) || (this.botDrop && isAutomatedBrowser())) return;
       if (this.effectiveConsent().marketing !== false || this.detectedConsent.unanswered?.includes('marketing')) return;
       if (hasData) {
         const source = this.consentDetectedField()?.source;
         this.sentBefore = false;
         this.queue.forgetSent();
-        this.finalConsent.record(this.identity.getAnonymousId(), typeof source === 'string' ? source : undefined);
+        this.finalConsent.record(visitorId, typeof source === 'string' ? source : undefined);
       } else {
         this.finalConsent.retry();
       }
