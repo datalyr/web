@@ -27,6 +27,7 @@ import {
 } from './early-queue';
 import { browserBotDropRemembered, metaPixelWatchRemembered, rememberedConsentTools, consentToolsAnswer, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
 import { isAutomatedBrowser } from './browser-bots';
+import { FinalConsent } from './final-consent';
 import { MetaPixelWatch } from './meta-watch';
 import { SendLog } from './send-log';
 import { setFirstPartySwitches } from './first-party';
@@ -204,6 +205,10 @@ class Datalyr {
   // The landing page, when tracking was held as it loaded (captureLandingAttribution).
   private heldLanding: CallMoment | null = null;
   private consentWatch: { stop: () => void; waiting: () => boolean; pendingSources: () => string[] } | null = null;
+  // The one record of a banner refusal (final-consent.ts), and whether earlier pages
+  // sent something from this browser (a journey was stored when this page opened).
+  private finalConsent: FinalConsent | null = null;
+  private sentBefore = false;
   // browser_bot_drop (remote switch): events from an automated browser are not sent.
   private botDrop = false;
   // meta_pixel_watch (remote switch): counts other tools' Meta pixel calls (detect only).
@@ -373,6 +378,9 @@ class Datalyr {
         this.lastSpaPath = window.location.pathname + window.location.search + window.location.hash;
       },
     });
+    const journey = this.attribution.getJourney();
+    this.sentBefore = Array.isArray(journey) && journey.length > 0; // before this page adds to it
+    this.finalConsent = new FinalConsent(this.config.workspaceId, () => this.config.endpoint!);
     this.queue = new EventQueue(this.config);
     this.fingerprint = new FingerprintCollector({
       privacyMode: this.config.privacyMode,
@@ -835,8 +843,8 @@ class Datalyr {
         applyRemoteConfig(this.config, remote, this.explicitConfigKeys);
         rememberFastFirstPageView(this.config.workspaceId, remote);
         this.extraLinkSignals = remote?.extra_link_signals === true;
-        this.applyConsentToolsConfig(remote);
         this.botDrop = remote?.browser_bot_drop === true;
+        this.applyConsentToolsConfig(remote);
         this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
         this.setBrowserSendLog(remote?.browser_send_log === true);
         // first_party_modules / google_tag_gateway: decided before any module or gtag.js loads.
@@ -1642,6 +1650,7 @@ class Datalyr {
     // purge what's already buffered (the periodic/on-load drain has no other gate).
     this.queue.setEnabled(false);
     this.discardUnsent();
+    this.finalConsent?.forget();
     // Tear down auto-identify so it stops capturing email into storage post-opt-out.
     this.autoIdentify?.destroy();
     this.autoIdentify = undefined;
@@ -2900,6 +2909,7 @@ class Datalyr {
     const answer = consentToolsAnswer(remote);
     if (answer !== null) this.setConsentTools(answer, remote?.consent_rules);
     this.confirmConsentTools();
+    this.forgetLiftedRefusal();
   }
 
   /** The switch is off: events of this page still waiting to be sent leave as if it had never been on. */
@@ -2977,9 +2987,40 @@ class Datalyr {
   private purgeIfAlreadyRefused(): void {
     if (this.analyticsRefused()) {
       this.discardUnsent();
+      this.recordRefusal();
       this.purgeAfterAnalyticsWithdrawal();
     }
     if (this.detectedDenies('marketing') && !this.heldForAnswer('marketing')) this.attribution?.forgetSeenTwclid();
+  }
+
+  /**
+   * The banner refused analytics: stop the retries of what was already being sent and,
+   * when DATALYR has data from this browser and ads are refused too, tell the server
+   * once (final-consent.ts). Not when a stronger "no" applies (opt-out, setConsent(),
+   * Shopify, DNT, GPC). Never throws: the purge that follows always runs.
+   */
+  private recordRefusal(): void {
+    try {
+      this.queue.stop();
+      const hasData = this.sentBefore || this.queue.hasSent();
+      if (!this.finalConsent || !this.shouldTrack(false) || (this.botDrop && isAutomatedBrowser())) return;
+      if (this.effectiveConsent().marketing !== false || this.detectedConsent.unanswered?.includes('marketing')) return;
+      if (hasData) {
+        const source = this.consentDetectedField()?.source;
+        this.sentBefore = false;
+        this.queue.forgetSent();
+        this.finalConsent.record(this.identity.getAnonymousId(), typeof source === 'string' ? source : undefined);
+      } else {
+        this.finalConsent.retry();
+      }
+    } catch (error) {
+      this.log('Final consent record skipped:', error);
+    }
+  }
+
+  /** A refusal still waiting to be confirmed is dropped once the visitor accepts or the switch is off. */
+  private forgetLiftedRefusal(): void {
+    if (!this.consentTools || this.effectiveConsent().analytics === true) this.finalConsent?.forget();
   }
 
   /** meta_pixel_watch on / off. Detect only: never blocks or alters a call. */
@@ -3034,6 +3075,7 @@ class Datalyr {
       const allowed = this.gateQueue();
       const held = this.heldForAnswer('analytics');
       if (allowed) this.identity.enablePersistence();
+      this.forgetLiftedRefusal();
       this.session.refreshStoredRecord();
       if (allowed && this.initialPageViewReady) this.startLateTrackedFeatures();
       this.syncInAppHandoff();
@@ -3052,7 +3094,10 @@ class Datalyr {
       } else if (!held) {
         this.discardUnsent();
         // The banner withdrew analytics: the same purge as a setConsent() withdrawal.
-        if (this.analyticsRefused()) this.purgeAfterAnalyticsWithdrawal();
+        if (this.analyticsRefused()) {
+          this.recordRefusal();
+          this.purgeAfterAnalyticsWithdrawal();
+        }
       }
       const marketing = this.consentAllowsMarketing();
       const marketingHeld = this.heldForAnswer('marketing');
@@ -3899,6 +3944,8 @@ class Datalyr {
     this.switchWaitOver = false;
     this.consentRules = {};
     this.detectedConsent = {};
+    this.finalConsent = null;
+    this.sentBefore = false;
     this.botDrop = false;
     this.metaWatch?.stop();
     this.metaWatch = null;
