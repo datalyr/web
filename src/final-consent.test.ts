@@ -69,10 +69,12 @@ describe('final consent record', () => {
     jest.restoreAllMocks();
   });
 
-  /** A closed page sends nothing more; in this test its retries would go on into the next one. */
+  /** A closed page sends nothing more; here its retries and delayed drain would run into the next one. */
   function closePage(): void {
-    instance?.queue?.stop();
+    const queue = instance?.queue;
+    queue?.stop();
     instance?.destroy();
+    queue?.setEnabled(false);
     instance = undefined;
   }
 
