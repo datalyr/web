@@ -28,12 +28,10 @@ class SafeStorage implements StorageWrapper {
   private prefix = 'dl_';
 
   constructor(storage?: Storage) {
-    // Test if storage is available
+    // A full storage still reads and removes (set() handles refused writes); a blocked one throws.
     try {
       if (!storage) throw new Error('no storage'); // server / SSR
-      const testKey = 'dl_test__' + Math.random();
-      storage.setItem(testKey, '1');
-      storage.removeItem(testKey);
+      storage.getItem('dl_test__');
       this.storage = storage;
     } catch {
       // Storage not available (server-side render, Safari private mode, etc.)
