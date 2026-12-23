@@ -91,6 +91,17 @@ describe('trackAppDownloadClick', () => {
     expect(window.location.hash).toBe('#store');
   });
 
+  test('sending fails and the page is left: the click is stored for the next visit', async () => {
+    await boot();
+    global.fetch = jest.fn(async () => { throw new TypeError('blocked'); }) as unknown as typeof fetch;
+    jest.useFakeTimers();
+    instance.trackAppDownloadClick({ targetPlatform: 'ios', appStoreUrl: '#store' });
+    await jest.advanceTimersByTimeAsync(1000);
+    window.dispatchEvent(new Event('pagehide'));
+    const stored = JSON.parse(localStorage.getItem('dl_dl_offline_queue') || '[]').map((e: any) => e.event_name);
+    expect(stored).toContain('$app_download_click');
+  });
+
   test('sending fails: the store still opens', async () => {
     await boot();
     jest.spyOn(instance.queue, 'forceFlush').mockRejectedValue(new Error('no'));
@@ -125,6 +136,13 @@ describe('trackAppDownloadClick', () => {
       jest.spyOn(instance.attribution, 'getLastTouch').mockReturnValue(touch);
       const link = await androidLink(`${PLAY}&referrer=${encodeURIComponent('partner=42&utm_source=site')}`);
       expect(packed(link)).toEqual(expect.objectContaining({ partner: '42', utm_source: 'google', dl_click_id: 'gclid-1' }));
+    });
+
+    test('a referrer that is not key=value stays as it is', async () => {
+      await boot();
+      jest.spyOn(instance.attribution, 'getLastTouch').mockReturnValue({ source: 'google' });
+      const link = await androidLink(`${PLAY}&referrer=partner42`);
+      expect(link.searchParams.get('referrer')).toBe('partner42&utm_source=google');
     });
   });
 });

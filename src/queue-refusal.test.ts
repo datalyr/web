@@ -8,10 +8,10 @@ import { EventQueue } from './queue';
 import type { IngestEventPayload } from './types';
 
 let seq = 0;
-function makeEvent(name = 'pageview'): IngestEventPayload {
+function makeEvent(name = 'pageview', text = ''): IngestEventPayload {
   seq += 1;
   return {
-    workspace_id: 'ws_test', event_id: `evt_${seq}`, event_name: name, event_data: { n: seq },
+    workspace_id: 'ws_test', event_id: `evt_${seq}`, event_name: name, event_data: { n: seq, text },
     source: 'web', timestamp: new Date(1_800_000_000_000 + seq).toISOString(),
   } as unknown as IngestEventPayload;
 }
@@ -66,6 +66,25 @@ describe('a visitor answers while a batch waits for its next try', () => {
     await wait();
     expect(sent).toHaveLength(1);
     expect(localStorage.getItem('dl_dl_offline_queue')).toBeNull();
+  });
+
+  test('refused while the first half of a very large batch is on its way: the rest is not sent', async () => {
+    let answer!: (value: unknown) => void;
+    (global.fetch as jest.Mock).mockImplementationOnce((_url: string, init: any) => {
+      sent.push(JSON.parse(init.body).events.map((e: IngestEventPayload) => e.event_id));
+      return new Promise((resolve) => { answer = resolve; });
+    });
+    const [first, second] = [makeEvent('pageview', 'x'.repeat(500_000)), makeEvent('pageview', 'x'.repeat(500_000))];
+    queue.enqueue(first);
+    queue.enqueue(second);
+    void queue.flush();
+    await settle();
+    expect(sent).toEqual([[first.event_id]]);
+
+    refuse();
+    answer({ ok: true, status: 200, statusText: 'OK', headers: { get: () => null } });
+    await wait();
+    expect(sent).toHaveLength(1);
   });
 
   test('refused, then allowed again: the old batch stays gone, new events go', async () => {

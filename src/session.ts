@@ -18,6 +18,7 @@ export class SessionManager {
   // to flush the old id's buffer and start the new id with a full snapshot.
   private sessionChangeListener: ((sessionId: string) => void) | null = null;
   private visitorIdProvider: (() => string | null) | null = null;
+  private pageVisitorId: (() => string) | null = null;
   private debug: boolean;
 
   // cleanEventProperties (init option, read live). Off = the counters and metrics exactly as before.
@@ -101,12 +102,14 @@ export class SessionManager {
 
   /**
    * This page's copy of the session has expired. Another tab may have kept the visit going,
-   * or started the next one: join that. Otherwise start a new one. (A plain new session here overwrote the other tab's stored record,
-   * so its visit was split and counted twice.) True when the session is new.
+   * or started the next one: join that. Otherwise start a new one. (A plain new session here
+   * overwrote the other tab's stored record, so its visit was split and counted twice.) A
+   * session of another visitor is never joined: another tab may have logged out since.
+   * True when the session is new.
    */
   private renewSession(): boolean {
     const stored = storage.get(this.SESSION_KEY);
-    const visitorId = this.visitorIdProvider?.() ?? null;
+    const visitorId = this.pageVisitorId?.() ?? null;
     if (stored && typeof stored.id === 'string' &&
         this.isSessionValid(stored, Date.now()) &&
         !(visitorId && stored.visitorId && stored.visitorId !== visitorId)) {
@@ -226,10 +229,12 @@ export class SessionManager {
 
   /**
    * Stamp the current visitor id onto the stored session record from now on,
-   * starting with the record already in storage.
+   * starting with the record already in storage. `provider` answers null while the id
+   * must not be stored; `pageVisitorId` is always the visitor this page sends as.
    */
-  setVisitorIdProvider(provider: () => string | null): void {
+  setVisitorIdProvider(provider: () => string | null, pageVisitorId?: () => string): void {
     this.visitorIdProvider = provider;
+    this.pageVisitorId = pageVisitorId ?? null;
     this.saveSession();
   }
 
@@ -327,6 +332,13 @@ export class SessionManager {
       window.addEventListener(event, handleActivity, { passive: true, capture: true });
       this.activityListeners.push({ event, handler: handleActivity });
     });
+    // Moving the mouse means the visitor is back, but does not keep a session going. The
+    // replay recorder does count it, and must not record under the session that ended.
+    const handleReturn = () => {
+      if (this.sessionData && Date.now() - this.lastActivity > this.sessionTimeout) this.updateActivity();
+    };
+    window.addEventListener('mousemove', handleReturn, { passive: true, capture: true });
+    this.activityListeners.push({ event: 'mousemove', handler: handleReturn });
     // No timer: an expired session is renewed by the next event, read or activity. A timer
     // started a new session every 30 minutes in every tab left open, with nobody there.
   }

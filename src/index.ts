@@ -131,7 +131,7 @@ class Datalyr {
   private explicitConfigKeys: ReadonlySet<string> = new Set();
   private superProperties: Record<string, any> = {};
   private userProperties: Record<string, any> = {};
-  private traitsCleared = 0; // logout, opt-out, withdrawn consent: see storeTraits()
+  private traitsVersion = 0; // moves on with every write, logout, opt-out and withdrawn consent
   private optedOut = false;
   // Consent preferences (setConsent). null = not set → no consent-based restriction.
   private consent: ConsentConfig | null = null;
@@ -150,6 +150,8 @@ class Datalyr {
   private shopifyConsentHandler?: EventListener; // Shopify visitorConsentCollected (removed in destroy)
   private shopifyConsentUnresolvable = false; // loadFeatures failed or never yielded customerPrivacy → stop fail-closing
   private outboundDisposer?: () => void;        // tears down the CC outbound-link observer/listener
+  private stampedStripeIds = new Set<string>();     // visitor ids and emails written into Stripe links on this
+  private stampedStripeEmails = new Set<string>();  //   page: also recognises a copy the page made of a link
   private restampStripeLinks?: () => void;      // re-runs the link stamping after the visitor changed
   private stripeLinksDisposer?: (unstamp?: boolean) => void;     // tears down the Stripe Payment Link observer/listener
   private stripeSessionWatcher?: StripeSessionWatcher; // observes Checkout Session ids (server-created sessions)
@@ -208,6 +210,8 @@ class Datalyr {
   private detectedConsent: DetectedConsent = {};
   // Calls made while a consent banner is unanswered (held-calls.ts). Memory only.
   private heldCalls: HeldCall[] = [];
+  // setAttribution() while consent is not known yet. Memory only; applied on a yes.
+  private pendingAttribution: Partial<Attribution> | null = null;
   private replayingHeldCalls = false;
   // While one is replayed: when and where it was made, until its event is built.
   private callAt: CallMoment | null = null;
@@ -336,7 +340,10 @@ class Datalyr {
     // Read live, not copied: a later config fold (applyRemoteConfig) mutates this.config.
     this.session = new SessionManager(this.config.sessionTimeout, this.config.debug, () => this.config.cleanEventProperties === true);
     // Only while tracking is allowed: a withdrawal / opt-out must not keep the id at rest.
-    this.session.setVisitorIdProvider(() => (this.shouldTrack() ? this.identity.getPersistableAnonymousId() : null));
+    this.session.setVisitorIdProvider(
+      () => (this.shouldTrack() ? this.identity.getPersistableAnonymousId() : null),
+      () => this.identity.getAnonymousId()
+    );
     this.replayDisabledAtInit = config.replay === false;
     this.heatmapsDisabledAtInit = config.heatmaps === false;
     // Replay: flush the old session's recording under its own id, then re-check the
@@ -375,6 +382,7 @@ class Datalyr {
       marketingUnanswered: () => this.heldForAnswer('marketing'),
       // extra_link_signals switch: on once a /container-scripts config said exactly true.
       extraLinkSignals: () => this.extraLinkSignals,
+      paymentLinkDomains: () => this.config.stripeLinkDomains ?? [],
       // Bypass our SPA wrapper when removing the one-time profile parameter,
       // otherwise the privacy cleanup itself would manufacture a pageview.
       replaceVisibleUrl: (url: string) => {
@@ -532,6 +540,7 @@ class Datalyr {
         try {
           const deviceId = this.identity.getAnonymousId();
           const loadedUserId = this.identity.getUserId();
+          const storedEmailId = storage.getString('dl_user_id_pii');
           // Read before the wait: an identify() right after init() lands during it, and the
           // stored traits must not replace the ones it just set.
           const traitGeneration = this.identity.getIdentityGeneration();
@@ -544,8 +553,8 @@ class Datalyr {
           const storedTraits = plainTraits(await storage.getEncrypted('dl_user_traits', {}));
           if (this.identity.getIdentityGeneration() === traitGeneration) {
             this.userProperties = storedTraits;
-          } else if (loadedUserId && this.identity.getUserId() === loadedUserId &&
-              this.identity.getAnonymousId() === deviceId && Object.keys(storedTraits).length > 0) {
+          } else if (Object.keys(storedTraits).length > 0 && this.identity.getAnonymousId() === deviceId &&
+              await this.isStoredUser(loadedUserId, storedEmailId)) {
             // init() then identify() of the SAME user: keep the traits stored earlier and let
             // this call's win, or the write waiting behind the key would erase them.
             this.userProperties = { ...storedTraits, ...this.userProperties };
@@ -955,7 +964,7 @@ class Datalyr {
         // properties under the event's own. The destination pixels read value,
         // currency and order ids from it, exactly as the server senders do.
         const data = deepMerge({}, sendableProperties(at?.superProperties ?? this.superProperties), sanitizeEventData(properties));
-        void this.container.trackToPixels(eventName, properties, eventId, { landing, data }).catch(() => {
+        void this.container.trackToPixels(eventName, sendableProperties(properties), eventId, { landing, data }).catch(() => {
           this.log("Pixel forwarding failed; event was not retried to the pixel");
         });
       }
@@ -1059,7 +1068,9 @@ class Datalyr {
       // Start from a referrer the site already put in its link; ours wins on the same key.
       let own = '';
       try { own = new URL(options.appStoreUrl).searchParams.get('referrer') || ''; } catch { /* plain link below */ }
-      const referrerParams = new URLSearchParams(own);
+      // A referrer that is not `key=value` stays as it is, in front.
+      const plainOwn = own.includes('=') ? '' : own;
+      const referrerParams = new URLSearchParams(plainOwn ? '' : own);
       // The ad click id is a marketing signal: not for a visitor who refused marketing.
       if (this.consentAllowsMarketing()) {
         if (lastTouch?.clickId) referrerParams.set('dl_click_id', lastTouch.clickId);
@@ -1079,7 +1090,7 @@ class Datalyr {
 
       try {
         const url = new URL(options.appStoreUrl);
-        url.searchParams.set('referrer', referrerParams.toString());
+        url.searchParams.set('referrer', [plainOwn, referrerParams.toString()].filter(Boolean).join('&'));
         window.location.href = url.toString();
       } catch {
         // If URL parsing fails, redirect without referrer
@@ -1143,11 +1154,17 @@ class Datalyr {
     this.identifyAs(userId, traits, options?.provisional === true ? 'provisional' : null);
   }
 
-  /** Store the traits encrypted. A write still running when they are cleared must not bring them back. */
+  /** Is the current user the one stored when this page opened? An email id is stored encrypted. */
+  private async isStoredUser(loadedUserId: string | null, storedEmailId: string | null): Promise<boolean> {
+    let stored: unknown = loadedUserId;
+    if (!stored && storedEmailId) stored = await dataEncryption.decrypt(storedEmailId).catch(() => null);
+    return typeof stored === 'string' && stored !== '' && this.identity.getUserId() === stored;
+  }
+
+  /** Store the traits encrypted. A write overtaken by a newer one, or by a logout, is not stored. */
   private async storeTraits(): Promise<void> {
-    const cleared = this.traitsCleared;
-    await storage.setEncrypted('dl_user_traits', this.userProperties);
-    if (cleared !== this.traitsCleared) storage.remove('dl_user_traits');
+    const version = ++this.traitsVersion;
+    await storage.setEncrypted('dl_user_traits', this.userProperties, () => version === this.traitsVersion);
   }
 
   private identifyAs(userId: string, traits: UserTraits = {}, kind: UserIdKind): void {
@@ -1468,7 +1485,7 @@ class Datalyr {
     // rotates, so none of the next user's events are sent under the old session.
     this.replay?.stop(true);
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     // Clear super properties too — they'd otherwise keep attaching the previous user's
     // values to the next user's events (cross-user contamination on shared devices).
     this.superProperties = {};
@@ -1492,10 +1509,15 @@ class Datalyr {
     // already de-links the visitor server-side.)
     storage.remove('dl_first_touch');
     storage.remove('dl_last_touch');
+    this.pendingAttribution = null;
     this.attribution?.forgetSeenTwclid();
     this.session.createNewSession();
     this.syncReplay();
-    this.restampStripeLinks?.(); // the links must not keep the previous user's id and email
+    try {
+      this.restampStripeLinks?.(); // the links must not keep the previous user's id and email
+    } catch (error) {
+      this.log('Stripe link update failed:', error);
+    }
     this.log('User reset');
   }
 
@@ -1617,7 +1639,7 @@ class Datalyr {
    */
   getAttribution(): Attribution {
     if (!this.attribution) return this.getterBeforeInit<Attribution>('getAttribution', {});
-    return this.attribution.captureAttribution();
+    return this.attribution.currentAttribution();
   }
 
   /**
@@ -1646,8 +1668,16 @@ class Datalyr {
    */
   setAttribution(attribution: Partial<Attribution>): void {
     if (!this.attribution || !this.session) return this.getterBeforeInit('setAttribution', undefined);
-    if (!this.shouldTrack()) return; // nothing is stored for a visitor who refused
-    const current = this.attribution.captureAttribution();
+    if (!this.shouldTrack()) {
+      // Nothing is stored without a yes. Not known yet (banner open, Shopify still loading):
+      // wait for the answer. Refused: drop it.
+      const refused = this.optedOut || this.consent?.analytics === false || this.analyticsRefused()
+        || !!(this.config.respectDoNotTrack && isDoNotTrackEnabled())
+        || !!(this.config.respectGlobalPrivacyControl && isGlobalPrivacyControlEnabled());
+      this.pendingAttribution = refused ? null : { ...this.pendingAttribution, ...attribution };
+      return;
+    }
+    const current = this.attribution.currentAttribution();
     const merged = { ...current, ...attribution } as Attribution;
     // Actually make this affect events. Previously it only wrote a session key that
     // NOTHING in the event path reads, so setAttribution() was a silent no-op. Route it
@@ -1685,6 +1715,7 @@ class Datalyr {
       return;
     }
     this.optedOut = true;
+    this.pendingAttribution = null;
     this.session.refreshStoredRecord(); // drop the visitor id from the session record
     this.syncInAppHandoff(); // remove the visitor id from the address bar now, not in 30s
     this.syncReplay(); // stop and discard the recording
@@ -1706,7 +1737,7 @@ class Datalyr {
     this.disposeMarketingLinkDecorators();
     // Purge PII at rest.
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     // Deleting the keys is not enough on its own — an encrypted hydration
     // started during init() may still be in flight, and it would restore the
     // opted-out visitor's email a tick after we erased it. Bumping the identity
@@ -1792,6 +1823,7 @@ class Datalyr {
     const allowed = this.gateQueue();
     if (!allowed && !this.heldForAnswer('analytics')) {
       this.discardUnsent();
+      if (this.consent?.analytics === false) this.pendingAttribution = null;
       // mirror optOut() on analytics withdrawal. Previously setConsent tore down the
       // queue + container but left autoIdentify alive — its form/fetch interceptors and
       // /account.json polling kept running and triggerIdentify persisted the captured email
@@ -1835,11 +1867,12 @@ class Datalyr {
    * consent_tools): stop auto-identify and purge identity and attribution at rest.
    */
   private purgeAfterAnalyticsWithdrawal(): void {
+    this.pendingAttribution = null;
     this.autoIdentify?.destroy();
     this.autoIdentify = undefined;
     this.autoIdentifyStopped = true;
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     // See optOut() — the in-flight encrypted hydration has to be
     // invalidated too, or it restores the user we just purged.
     this.identity.invalidateIdentity();
@@ -2366,7 +2399,8 @@ class Datalyr {
     }
 
     const hostList = Array.from(hosts);
-    const matchesPaymentLinkHost = (href: string): boolean => {
+    const matchesPaymentLinkHost = (href: unknown): boolean => {
+      if (typeof href !== "string") return false; // a link inside an SVG has an object here
       // This runs for every link on the page: a cheap check before parsing the URL.
       const lower = href.toLowerCase();
       if (!hostList.some((h) => lower.includes(h))) return false;
@@ -2393,42 +2427,37 @@ class Datalyr {
       return typeof email === "string" && email ? email : null;
     };
 
-    // What we wrote, per element. A value of ours follows the current visitor (logout, another
-    // login); a value the site wrote is never touched.
-    const stamped = new WeakMap<Element, { ref?: string; email?: string }>();
+    // A value of ours follows the current visitor (logout, another login); a value the site
+    // wrote is never touched. An email is ours on the link we put it on, or next to an id of ours.
+    const ids = this.stampedStripeIds;
+    const emails = this.stampedStripeEmails;
+    const emailOn = new WeakMap<Element, string>();
 
-    const removeOurs = (params: URLSearchParams, ours: { ref?: string; email?: string } | undefined): boolean => {
-      let removed = false;
-      if (ours?.ref && params.get("client_reference_id") === ours.ref) {
-        params.delete("client_reference_id");
-        removed = true;
-      }
-      if (ours?.email && params.get("prefilled_email") === ours.email) {
-        params.delete("prefilled_email");
-        removed = true;
-      }
-      return removed;
+    /** Remove our values, except the given ones. */
+    const removeOurs = (el: Element, params: URLSearchParams, keepId: string | null, keepEmail: string | null): boolean => {
+      const id = params.get("client_reference_id");
+      const email = params.get("prefilled_email");
+      const ourId = !!id && ids.has(id);
+      const ourEmail = !!email && (emailOn.get(el) === email || (ourId && emails.has(email)));
+      const dropId = ourId && id !== keepId;
+      const dropEmail = ourEmail && email !== keepEmail;
+      if (dropId) params.delete("client_reference_id");
+      if (dropEmail) params.delete("prefilled_email");
+      return dropId || dropEmail;
     };
 
     const stampLink = (anchor: HTMLAnchorElement) => {
-      if (!anchor.href || !matchesPaymentLinkHost(anchor.href)) return;
+      if (!matchesPaymentLinkHost(anchor.href)) return;
       // Every write re-checks: a dashboard setting arriving later on the page can still say no.
       if (!this.shouldTrack() || !this.consentAllowsMarketing()) return;
       try {
         const u = new URL(anchor.href, window.location.href);
         const vid = getClientReferenceId();
         const email = getPrefilledEmail();
-        const before = stamped.get(anchor);
-        const ours: { ref?: string; email?: string } = { ...before };
-        let mutated = false;
-        if (before && (before.ref !== vid || before.email !== (email ?? undefined))) {
-          mutated = removeOurs(u.searchParams, before);
-          delete ours.ref;
-          delete ours.email;
-        }
+        let mutated = removeOurs(anchor, u.searchParams, vid, email);
         if (vid && !u.searchParams.get("client_reference_id")) {
           u.searchParams.set("client_reference_id", vid);
-          ours.ref = vid;
+          ids.add(vid);
           mutated = true;
         }
         if (
@@ -2438,13 +2467,11 @@ class Datalyr {
         ) {
           // URL API percent-encodes automatically.
           u.searchParams.set("prefilled_email", email);
-          ours.email = email;
+          emails.add(email);
+          emailOn.set(anchor, email);
           mutated = true;
         }
-        if (mutated) {
-          anchor.href = u.toString();
-          stamped.set(anchor, ours);
-        }
+        if (mutated) anchor.href = u.toString();
       } catch {
         // Ignore malformed URLs — don't break the page.
       }
@@ -2455,9 +2482,9 @@ class Datalyr {
       if (!vid) return;
       document.querySelectorAll("stripe-pricing-table, stripe-buy-button").forEach((el) => {
         const value = el.getAttribute("client-reference-id");
-        if (!value || (value !== vid && value === stamped.get(el)?.ref)) {
+        if (!value || (value !== vid && ids.has(value))) {
           el.setAttribute("client-reference-id", vid);
-          stamped.set(el, { ref: vid });
+          ids.add(vid);
         }
       });
     };
@@ -2470,19 +2497,16 @@ class Datalyr {
     /** Consent withdrawn: take our values out of the links again. */
     const unstampAll = () => {
       document.querySelectorAll("a[href], stripe-pricing-table, stripe-buy-button").forEach((el) => {
-        const ours = stamped.get(el);
-        if (!ours) return;
         try {
-          if (el.tagName === "A") {
+          if (el.tagName !== "A") {
+            if (ids.has(el.getAttribute("client-reference-id") ?? "")) el.removeAttribute("client-reference-id");
+          } else if (matchesPaymentLinkHost((el as HTMLAnchorElement).href)) {
             const u = new URL((el as HTMLAnchorElement).href);
-            if (removeOurs(u.searchParams, ours)) (el as HTMLAnchorElement).href = u.toString();
-          } else if (el.getAttribute("client-reference-id") === ours.ref) {
-            el.removeAttribute("client-reference-id");
+            if (removeOurs(el, u.searchParams, null, null)) (el as HTMLAnchorElement).href = u.toString();
           }
         } catch {
           // the page changed the link meanwhile
         }
-        stamped.delete(el);
       });
     };
 
@@ -2805,6 +2829,11 @@ class Datalyr {
 
   /** The visitor said yes: make the calls that waited, once, in order, as of when they were made. */
   private replayHeldCalls(): void {
+    if (this.pendingAttribution && this.shouldTrack()) {
+      const attribution = this.pendingAttribution;
+      this.pendingAttribution = null;
+      this.setAttribution(attribution);
+    }
     if (this.replayingHeldCalls || this.heldCalls.length === 0 || !this.gateQueue()) return;
     let landing = false;
     this.replayingHeldCalls = true;
@@ -3999,7 +4028,7 @@ class Datalyr {
     // Clear any remaining data
     this.superProperties = {};
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     this.errors = [];
     this.earlyCalls = null;
     this.extraLinkSignals = false;
