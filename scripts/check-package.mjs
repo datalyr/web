@@ -42,6 +42,9 @@ function check(what, wrong) {
 writeFileSync(join(dir, 'package.json'), '{ "name": "empty-project", "private": true }');
 execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--silent', tarball, `published@npm:${NAME}@latest`,
   ...TYPESCRIPT.map((v) => `typescript-${v}@npm:typescript@${v}`)], { cwd: dir, stdio: 'inherit' });
+// TypeScript takes two packages with the same name and version for one: give the old one its own.
+const published = join(dir, 'node_modules/published/package.json');
+writeFileSync(published, JSON.stringify({ ...JSON.parse(readFileSync(published, 'utf8')), name: 'published' }));
 
 // ---- files ---------------------------------------------------------------------------
 const root = join(dir, 'node_modules', NAME);
