@@ -8,6 +8,6 @@
 
 ## Checklist
 
-- [ ] `npm run build` and `npm test` pass.
-- [ ] Public API changes are in `CHANGELOG.md` under `[Unreleased]`.
+- [ ] The checks in `CONTRIBUTING.md` pass.
+- [ ] Changes that users can see are in `CHANGELOG.md`.
 - [ ] No API keys, customer data or personal data are in the change.
