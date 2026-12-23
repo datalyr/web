@@ -21,8 +21,9 @@ class SafeStorage implements StorageWrapper {
   private storage: Storage | null;
   // Every value when there is no storage; with storage, only the values the browser
   // refused to write (storage full). Those are newer than the stored copy, so reads use
-  // them first, and a later successful write or a remove clears them.
+  // them first, until another tab writes the key, or a later write here succeeds.
   private memory: Map<string, string> = new Map();
+  private storedAtRefusal: Map<string, string | null> = new Map();
   private warnedFull = false;
   private prefix = 'dl_';
 
@@ -45,11 +46,20 @@ class SafeStorage implements StorageWrapper {
     }
   }
 
+  /** Whether memory holds the newest value of this key. */
+  private inMemory(fullKey: string): boolean {
+    if (!this.storage) return true;
+    if (!this.memory.has(fullKey)) return false;
+    if (this.storage.getItem(fullKey) === this.storedAtRefusal.get(fullKey)) return true;
+    this.memory.delete(fullKey); // another tab stored something newer since
+    return false;
+  }
+
   get(key: string, defaultValue: any = null): any {
     const fullKey = this.prefix + key;
     
     try {
-      if (this.storage && !this.memory.has(fullKey)) {
+      if (this.storage && !this.inMemory(fullKey)) {
         const value = this.storage.getItem(fullKey);
         if (value === null) return defaultValue;
         
@@ -86,7 +96,7 @@ class SafeStorage implements StorageWrapper {
   getString(key: string, defaultValue: string | null = null): string | null {
     const fullKey = this.prefix + key;
     try {
-      const value = this.storage && !this.memory.has(fullKey)
+      const value = this.storage && !this.inMemory(fullKey)
         ? this.storage.getItem(fullKey)
         : (this.memory.has(fullKey) ? this.memory.get(fullKey)! : null);
       if (value === null || value === undefined) return defaultValue;
@@ -128,6 +138,11 @@ class SafeStorage implements StorageWrapper {
       }
       // Kept in memory for this page
       this.memory.set(fullKey, stringValue);
+      try {
+        this.storedAtRefusal.set(fullKey, this.storage?.getItem(fullKey) ?? null);
+      } catch {
+        // reads fail too
+      }
       return false;
     }
   }
