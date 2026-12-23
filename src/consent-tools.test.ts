@@ -343,17 +343,6 @@ describe('watchConsentTools', () => {
   });
 });
 
-describe('waitingBanners', () => {
-  test('names only the banners that are on the page without an answer', () => {
-    const { waitingBanners } = require('./consent-tools');
-    const a = { name: 'a', read: () => null, waiting: () => true };
-    const b = { name: 'b', read: () => ({ analytics: true }), waiting: () => false };
-    const c = { name: 'c', read: () => null, waiting: () => { throw new Error('x'); } };
-    expect(waitingBanners([a, b, c])).toEqual(['a']);
-    expect(waitingBanners([b])).toEqual([]);
-  });
-});
-
 describe('pending (event marker): each tool own "consent required, not given" signal', () => {
   const { oneTrust: ot, cookiebot: cb, usercentrics: uc, cookieYes: cy, didomi: dd, pendingBanners, watchConsentTools: watch, CONSENT_POLL_CAP_MS: CAP } = require('./consent-tools');
   afterEach(() => {

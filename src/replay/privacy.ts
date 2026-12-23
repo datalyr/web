@@ -65,15 +65,6 @@ export function stripQuery(value: string, srcset = false): string {
 }
 
 /**
- * Always true since 1.9.5: large inline images are replaced whatever the
- * merchant's settings (see INLINE_DATA_MAX). Kept as a function so callers
- * need not change.
- */
-export function needsScrub(_p: ReplayPrivacy): boolean {
-  return true;
-}
-
-/**
  * Inline images (`data:` URIs) longer than this are replaced, always. On real
  * stores they are the visitor's own uploads far more often than site art (a
  * photo to engrave, previewed and re-cropped as a data URL many times a second),
@@ -146,7 +137,7 @@ const SRC_MUTATION = 0;
 
 /** Apply attributes/urlQuery to one rrweb event in place (no-op when both are relaxed). */
 export function scrubEvent(event: { type?: number; data?: unknown }, p: ReplayPrivacy): void {
-  if (!needsScrub(p) || !event || !event.data) return;
+  if (!event || !event.data) return;
   try {
     if (event.type === EVENT_FULL_SNAPSHOT) {
       scrubNode((event.data as { node?: unknown }).node, p);

@@ -122,41 +122,4 @@ export class FingerprintCollector {
 
   // PRIVACY: Unused helper methods removed (coarsen functions, storage tests)
   // Minimal fingerprinting only
-
-  /**
-   * Generate fingerprint hash
-   */
-  async generateHash(data: FingerprintData): Promise<string> {
-    try {
-      // Sort keys for consistent hashing
-      const sortedData = Object.keys(data)
-        .sort()
-        .reduce((obj, key) => {
-          obj[key] = (data as any)[key];
-          return obj;
-        }, {} as any);
-
-      const str = JSON.stringify(sortedData);
-      
-      // Use Web Crypto API if available
-      if (window.crypto && window.crypto.subtle) {
-        const encoder = new TextEncoder();
-        const data = encoder.encode(str);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-      }
-
-      // Fallback to simple hash
-      let hash = 0;
-      for (let i = 0; i < str.length; i++) {
-        const char = str.charCodeAt(i);
-        hash = ((hash << 5) - hash) + char;
-        hash = hash & hash; // Convert to 32bit integer
-      }
-      return Math.abs(hash).toString(16);
-    } catch {
-      return '';
-    }
-  }
 }

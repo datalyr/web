@@ -47,33 +47,6 @@ export function generateUUID(): string {
 }
 
 /**
- * Get URL query parameter
- */
-export function getQueryParam(name: string, search = window.location.search): string | null {
-  try {
-    if ('URLSearchParams' in window) {
-      const params = new URLSearchParams(search);
-      return params.get(name);
-    }
-  } catch {}
-  
-  // Manual fallback for older browsers
-  const query = (search || '').replace(/^\?/, '').split('&');
-  for (const part of query) {
-    const [key, value = ''] = part.split('=');
-    try {
-      const decodedKey = decodeURIComponent((key || '').replace(/\+/g, ' '));
-      if (decodedKey === name) {
-        return decodeURIComponent((value || '').replace(/\+/g, ' '));
-      }
-    } catch {
-      // Ignore bad encoding
-    }
-  }
-  return null;
-}
-
-/**
  * Get all URL query parameters
  */
 export function getAllQueryParams(search = window.location.search): Record<string, string> {
@@ -466,21 +439,6 @@ export function deepMerge(target: any, ...sources: any[]): any {
 
 function isObject(item: any): boolean {
   return item && typeof item === 'object' && !Array.isArray(item);
-}
-
-/**
- * Debounce function
- */
-export function debounce<T extends (...args: any[]) => any>(
-  func: T,
-  wait: number
-): (...args: Parameters<T>) => void {
-  let timeout: ReturnType<typeof setTimeout> | null = null;
-  
-  return function(...args: Parameters<T>) {
-    if (timeout) clearTimeout(timeout);
-    timeout = setTimeout(() => func(...args), wait);
-  };
 }
 
 /**

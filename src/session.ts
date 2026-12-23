@@ -124,40 +124,6 @@ export class SessionManager {
     return true;
   }
 
-  /**
-   * Rotate session ID (security measure)
-   *
-   * Called when user identifies to prevent session fixation attacks
-   * Keeps session data but generates new session ID
-   */
-  rotateSessionId(): string {
-    const now = Date.now();
-    const oldSessionId = this.sessionId;
-
-    // Generate new session ID
-    this.sessionId = `sess_${generateUUID()}`;
-
-    // Preserve session data but update ID
-    if (this.sessionData) {
-      this.sessionData.id = this.sessionId;
-      this.sessionData.lastActivity = now;
-      this.saveSession();
-
-      // Clean up old session data
-      if (oldSessionId) {
-        storage.remove(`dl_session_${oldSessionId}_attribution`);
-      }
-
-      this.log(`Rotated session ID from ${oldSessionId} to ${this.sessionId}`);
-      this.notifySessionChange();
-    } else {
-      // No existing session, create new one
-      this.createNewSession();
-    }
-
-    return this.sessionId;
-  }
-
   /** Register the single session-change listener (null removes it). */
   onSessionChange(listener: ((sessionId: string) => void) | null): void {
     this.sessionChangeListener = listener;
@@ -248,21 +214,6 @@ export class SessionManager {
   }
 
   /**
-   * End the current session
-   * Stop activity monitor when session ends
-   */
-  endSession(): void {
-    if (this.sessionData) {
-      this.sessionData.isActive = false;
-      this.saveSession();
-    }
-    this.sessionId = null;
-    this.sessionData = null;
-    // Clean up activity monitor when session ends
-    this.destroy();
-  }
-
-  /**
    * Save session to storage
    */
   private saveSession(): void {
@@ -294,13 +245,6 @@ export class SessionManager {
    */
   refreshStoredRecord(): void {
     this.saveSession();
-  }
-
-  /**
-   * Get session timeout
-   */
-  getTimeout(): number {
-    return this.sessionTimeout;
   }
 
   /**
@@ -408,14 +352,6 @@ export class SessionManager {
       window.removeEventListener(event, handler, { capture: true }); // as added, or it stays
     });
     this.activityListeners = [];
-  }
-
-  /**
-   * Get session number (count of sessions)
-   */
-  getSessionNumber(): number {
-    const count = storage.get('dl_session_count', 0);
-    return count + 1;
   }
 
   /**
