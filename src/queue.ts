@@ -504,7 +504,7 @@ export class EventQueue {
     if (events.length === 1) {
       if (bodyBytes > MAX_SINGLE_EVENT_BYTES) throw new PermanentError(413, 'Event too large');
     } else if (bodyBytes > MAX_BODY_BYTES) {
-      return this.sendInHalves(events, endpointIndex);
+      return this.sendInHalves(events, endpointIndex, clears);
     }
 
     // First-party endpoint (the customer's own tracking host, never *.datalyr.com — set
@@ -620,14 +620,16 @@ export class EventQueue {
       throw error;
     }
 
-    if (splitAfter413) await this.sendInHalves(events, endpointIndex);
+    if (splitAfter413) await this.sendInHalves(events, endpointIndex, clears);
   }
 
-  private async sendInHalves(events: IngestEventPayload[], endpointIndex: number): Promise<void> {
+  private async sendInHalves(events: IngestEventPayload[], endpointIndex: number, clears: number): Promise<void> {
     const mid = Math.ceil(events.length / 2);
     this.log(`Batch of ${events.length} too large; sending as ${mid} + ${events.length - mid}`);
-    await this.sendSplitHalf(events.slice(0, mid), endpointIndex);
-    await this.sendSplitHalf(events.slice(mid), endpointIndex);
+    for (const half of [events.slice(0, mid), events.slice(mid)]) {
+      if (!this.maySendAgain(clears)) return;
+      await this.sendSplitHalf(half, endpointIndex, clears);
+    }
   }
 
   /**
@@ -637,9 +639,9 @@ export class EventQueue {
    * propagates: the caller parks the whole batch, and the half already delivered is sent
    * again later under the same event_ids (ingest dedupes on event_id).
    */
-  private async sendSplitHalf(events: IngestEventPayload[], endpointIndex: number): Promise<void> {
+  private async sendSplitHalf(events: IngestEventPayload[], endpointIndex: number, clears: number): Promise<void> {
     try {
-      await this.sendBatch(events, 0, endpointIndex);
+      await this.sendBatch(events, 0, endpointIndex, clears);
     } catch (error) {
       if (error instanceof PermanentError) {
         this.recordDrop(events.length, error.status);
