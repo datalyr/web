@@ -64,10 +64,16 @@ describe('Stripe session capture: large and streamed answers', () => {
   }
   const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 
-  test.each(['text/event-stream', 'text/x-component', 'application/x-ndjson'])('%s is not copied at all', async (type) => {
+  test.each(['text/event-stream', 'application/x-ndjson'])('%s is not copied at all', async (type) => {
     const { response, state } = streamed(['data: 1\n'], type, true);
     await fetchIt(response);
     expect(state.cloned).toBe(0);
+  });
+
+  test('the answer of a Next.js server action is read', async () => {
+    const { response } = streamed([`1:{"url":"https://checkout.stripe.com/c/pay/${SESSION}"}\n`], 'text/x-component');
+    await fetchIt(response);
+    expect(seen).toEqual([SESSION]);
   });
 
   test('a large body is read up to the limit, not to the end', async () => {
@@ -108,6 +114,8 @@ describe('Stripe links follow the current visitor', () => {
     sdk.identity = { getAnonymousId: () => visitor };
     sdk.userProperties = { email: 'first@example.com' };
     sdk.queue = { flush: jest.fn() };
+    sdk.stampedStripeIds?.clear();
+    sdk.stampedStripeEmails?.clear();
   });
 
   afterEach(() => {
@@ -135,6 +143,43 @@ describe('Stripe links follow the current visitor', () => {
     sdk.userProperties = {};
     click(a);
     expect(params(a)).toEqual({ utm_source: 'x', client_reference_id: 'anon_second' });
+  });
+
+  test('a copy the page made of a link follows too', () => {
+    const a = link('https://buy.stripe.com/abc');
+    sdk.syncStripePaymentLinks([]);
+    const copy = a.cloneNode() as HTMLAnchorElement;
+    document.body.appendChild(copy);
+    visitor = 'anon_second';
+    sdk.userProperties = {};
+    click(copy);
+    expect(params(copy)).toEqual({ client_reference_id: 'anon_second' });
+
+    const second = copy.cloneNode() as HTMLAnchorElement;
+    document.body.appendChild(second);
+    sdk.disposeMarketingLinkDecorators();
+    expect(params(second)).toEqual({});
+  });
+
+  test('a link inside an SVG stops nothing', () => {
+    const svg = link('/chart');
+    Object.defineProperty(svg, 'href', { value: { baseVal: '/chart' } }); // as in browsers
+    const a = link('https://buy.stripe.com/abc');
+    expect(() => sdk.syncStripePaymentLinks([])).not.toThrow();
+    expect(params(a).client_reference_id).toBe('anon_first');
+  });
+
+  test('a link with the site\'s id and our email is written once', () => {
+    const a = link('https://buy.stripe.com/abc?client_reference_id=order_1');
+    sdk.syncStripePaymentLinks([]);
+    expect(params(a)).toEqual({ client_reference_id: 'order_1', prefilled_email: 'first@example.com' });
+    const write = jest.spyOn(HTMLAnchorElement.prototype, 'href', 'set');
+    click(a);
+    expect(write).not.toHaveBeenCalled();
+    write.mockRestore();
+    sdk.userProperties = {};
+    click(a);
+    expect(params(a)).toEqual({ client_reference_id: 'order_1' });
   });
 
   test('embeds follow too', async () => {
