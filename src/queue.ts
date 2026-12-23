@@ -31,6 +31,12 @@ const SEND_TIMEOUT_MS = 15_000;
 // another tab's stored backlog never brings them back.
 const MAX_SETTLED_IDS = 2000;
 
+// An event sent as the page left (beacon, or a request that outlives the page) also stays
+// in the stored backlog, because the page never learns whether it arrived. The next visit
+// sends the stored copy again and ingest removes the repeat, but only for a limited time.
+// A stored copy older than this is dropped instead of being counted twice.
+const SENT_COPY_MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000;
+
 // Backpressure, not failure — routed to the offline queue WITHOUT retrying (which would
 // storm an already-overloaded server) and gated behind rateLimitedUntil. Raised for a 429
 // and also for a 403: both mean "not now", not "never". See sendBatch.
@@ -92,6 +98,12 @@ export class EventQueue {
   // browser_send_log: extra top-level batch keys (see setBatchExtra). null = none.
   private batchExtra: (() => { send_log?: object } | undefined) | null = null;
   private DROPPED_KEY = 'dl_offline_dropped';
+  // { event_id: time } for stored events that were also sent as a page left. Kept apart
+  // from the backlog, whose format older scripts read.
+  private SENT_KEY = 'dl_offline_sent';
+  // Events in a request the browser finishes even when the page goes away (keepalive).
+  private onWire = new Set<string>();
+  private unloadStored = false; // a terminal forceFlush stored the batch being sent as well
   // 1.9.15 (services-b-127): ids this tab delivered or dropped. The stored backlog is shared
   // by every tab of the origin, so each save merges with what is stored; these ids are left
   // out of the merge so a delivered event is not written back.
@@ -357,6 +369,7 @@ export class EventQueue {
       await this.sendBatch(events);
       // SUCCESS: Now it's safe to remove events from queue
       this.queue.splice(0, batchSize);
+      this.forgetUnloadCopies(events);
       this.log(`Successfully sent and removed ${batchSize} events from queue`);
     } catch (error) {
       this.log('Failed to send batch:', error);
@@ -370,6 +383,7 @@ export class EventQueue {
       // would block the offline drain. Drop it.
       if (error instanceof PermanentError) {
         this.recordDrop(events.length, error.status);
+        this.forgetUnloadCopies(events);
         // console.warn, not this.log: a silent drop is the failure mode that let the
         // 2026-07-13 outage run for 11 days. This must be visible without debug mode.
         console.warn(
@@ -381,6 +395,7 @@ export class EventQueue {
       }
     } finally {
       this.inFlight = [];
+      this.unloadStored = false;
     }
   }
 
@@ -429,6 +444,7 @@ export class EventQueue {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeout = controller ? setTimeout(() => controller.abort(), SEND_TIMEOUT_MS) : null;
       let response: Response;
+      if (useKeepalive) for (const e of events) this.onWire.add(e.event_id);
       try {
         response = await fetch(currentEndpoint, {
           method: 'POST',
@@ -443,6 +459,7 @@ export class EventQueue {
         });
       } finally {
         if (timeout) clearTimeout(timeout);
+        for (const e of events) this.onWire.delete(e.event_id);
       }
 
       if (response.status === 413 && events.length > 1) {
@@ -614,6 +631,49 @@ export class EventQueue {
     return Array.isArray(stored) ? stored.filter(e => e && typeof e === 'object' && e.event_id) : [];
   }
 
+  private readSentTimes(): Record<string, number> {
+    const stored = storage.get(this.SENT_KEY, null);
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  }
+
+  /** Remember which stored events were also sent as this page left. Only ids still stored are kept. */
+  private markSentAtUnload(ids: string[]): void {
+    if (ids.length === 0) return;
+    const before = this.readSentTimes();
+    const now = Date.now();
+    const sent = new Set(ids);
+    const next: Record<string, number> = {};
+    for (const e of this.readStoredOffline()) {
+      if (typeof before[e.event_id] === 'number') next[e.event_id] = before[e.event_id];
+      else if (sent.has(e.event_id)) next[e.event_id] = now;
+    }
+    if (Object.keys(next).length > 0) storage.set(this.SENT_KEY, next);
+    else storage.remove(this.SENT_KEY);
+  }
+
+  /** Take stored copies out of the backlog that were sent too long ago for ingest to spot the repeat. */
+  private dropOldSentCopies(): void {
+    const sent = this.readSentTimes();
+    const old = this.offlineQueue.filter(
+      e => typeof sent[e.event_id] === 'number' && Date.now() - sent[e.event_id] > SENT_COPY_MAX_AGE_MS
+    );
+    if (old.length === 0) return;
+    this.log(`Dropped ${old.length} stored event(s) already sent on an earlier visit`);
+    this.removeFromOfflineQueue(old.map(e => e.event_id));
+  }
+
+  /**
+   * A batch was delivered on a page that had already begun to leave and came back (back/forward
+   * cache): its stored copies must not be sent again.
+   */
+  private forgetUnloadCopies(events: IngestEventPayload[]): void {
+    if (!this.unloadStored) return;
+    const ids = new Set(events.map(e => e.event_id));
+    this.markSettled(events);
+    this.offlineQueue = this.offlineQueue.filter(e => !ids.has(e.event_id));
+    this.saveOfflineQueue();
+  }
+
   /**
    * Setup network status listeners
    */
@@ -649,7 +709,8 @@ export class EventQueue {
    */
   reloadOfflineQueue(): void {
     if (!this.enabled) return;
-    const have = new Set(this.offlineQueue.map(e => e.event_id));
+    // Not the batch still being sent: it is settled when that request ends.
+    const have = new Set([...this.offlineQueue, ...this.queue].map(e => e.event_id));
     for (const e of this.readStoredOffline()) {
       if (have.has(e.event_id) || this.settledIds.has(e.event_id)) continue;
       have.add(e.event_id);
@@ -874,6 +935,7 @@ export class EventQueue {
     }
     if (kept.length === 0) {
       storage.remove(this.OFFLINE_QUEUE_KEY);
+      storage.remove(this.SENT_KEY);
       this.offlinePersisted = true;
       return;
     }
@@ -915,6 +977,8 @@ export class EventQueue {
     if (this.offlineProcessing) return;
     if (this.offlineQueue.length === 0) return;
     if (!this.networkStatus.isOnline) return;
+    this.dropOldSentCopies();
+    if (this.offlineQueue.length === 0) return;
 
     this.offlineProcessing = true;
     try {
@@ -1071,7 +1135,7 @@ export class EventQueue {
 
   /**
    * Force flush. Called on visibilitychange:hidden (NON-terminal — an ordinary tab
-   * switch / mobile background) and on pagehide+beforeunload (terminal unload).
+   * switch / mobile background) and on pagehide (terminal unload).
    *
    * the old single path beaconed BOTH queues on EVERY visibilitychange and then
    * storage.remove()'d the persisted offline copy on sendBeacon()===true. But sendBeacon
@@ -1094,9 +1158,10 @@ export class EventQueue {
    *    drain (normal fetch, no 64KB cap) is the source of truth and clears the copy.
    *  - Both paths honor rateLimitedUntil (don't beacon/flush into the backoff window).
    *
-   * Still excludes the in-flight _flush batch (its keepalive fetch already carries it,
-   * HIGH-1), and detaches synchronously so a repeat unload event this lifecycle re-enters
-   * with nothing to re-beacon (HIGH-2).
+   * The batch _flush is sending is persisted too: the page never learns whether it
+   * arrived. It is beaconed only when no request that outlives the page carries it now
+   * (waiting to retry, or too large for keepalive). The queues are detached synchronously,
+   * so a repeat unload event this lifecycle finds nothing to beacon again.
    */
   async forceFlush(isTerminal = false): Promise<void> {
     if (!this.enabled) return;
@@ -1113,9 +1178,14 @@ export class EventQueue {
     }
 
     // Terminal unload.
-    // Exclude the in-flight batch (its keepalive fetch already carries it).
-    const live = this.queue.slice(this.inFlight.length);
-    const pending = [...live, ...this.offlineQueue];
+    const sending = this.unloadStored ? [] : this.queue.slice(0, this.inFlight.length);
+    const queued = this.queue.slice(this.inFlight.length);
+    const live = [...queued, ...sending.filter(e => !this.onWire.has(e.event_id))];
+    // Requests that go on without the page: this batch, one of the stored backlog, or a
+    // critical event's own send.
+    const sent = [...this.onWire];
+    const pending = [...sending, ...queued, ...this.offlineQueue];
+    this.unloadStored = this.inFlight.length > 0;
 
     // Detach the IN-MEMORY queues synchronously so a second unload event this lifecycle
     // finds nothing to re-beacon (HIGH-2). The persisted STORAGE copy below is the
@@ -1123,7 +1193,10 @@ export class EventQueue {
     this.queue = this.queue.slice(0, this.inFlight.length);
     this.offlineQueue = [];
 
-    if (pending.length === 0) return;
+    if (pending.length === 0) {
+      this.markSentAtUnload(sent);
+      return;
+    }
 
     // Persist the full backlog FIRST so it survives no matter what sendBeacon reports.
     // The next load's response-checked drain delivers + clears it (dedup-safe).
@@ -1145,10 +1218,12 @@ export class EventQueue {
     // parked during an outage) re-drained on a later day lands >6h from the beacon, past
     // ingest's dedup window. The live queue's beacon + its own next-load drain both land THIS
     // session (<6h), so dedup absorbs that pair.
-    if (live.length === 0) return; // only the persisted backlog remained → it drains next load
     // Within the 429 window, don't beacon into it — the persisted copy drains next load.
-    if (Date.now() < this.rateLimitedUntil) return;
-    if (!navigator.sendBeacon) return; // no beacon API — next load fetch-drains the copy
+    // No live events: only the backlog remained. No beacon API: the next load sends the copy.
+    if (live.length === 0 || Date.now() < this.rateLimitedUntil || !navigator.sendBeacon) {
+      this.markSentAtUnload(sent);
+      return;
+    }
 
     const MAX_BEACON_BYTES = 60000; // headroom under the browser's ~64KB cap
 
@@ -1160,6 +1235,7 @@ export class EventQueue {
       // Byte length (not UTF-16 .length) so multibyte product names / emoji can't
       // under-count and overflow the cap.
       const evBytes = new Blob([JSON.stringify(ev)]).size + 1;
+      if (evBytes > MAX_BEACON_BYTES) continue; // no beacon can carry it; the stored copy goes
       if (
         current.length > 0 &&
         (current.length >= this.config.batchSize || currentBytes + evBytes > MAX_BEACON_BYTES)
@@ -1182,7 +1258,9 @@ export class EventQueue {
       });
       if (!navigator.sendBeacon(this.config.endpoint, blob)) break;
       beaconed += chunk.length;
+      sent.push(...chunk.map(e => e.event_id));
     }
+    this.markSentAtUnload(sent);
     this.log(`forceFlush(terminal): beaconed ${beaconed}/${live.length} live events; backlog (${pending.length - live.length}) persisted for next-load drain`);
   }
 
@@ -1242,6 +1320,7 @@ export class EventQueue {
   clearOffline(): void {
     this.offlineQueue = [];
     storage.remove(this.OFFLINE_QUEUE_KEY);
+    storage.remove(this.SENT_KEY);
     this.droppedSinceLast = 0;
     storage.remove(this.DROPPED_KEY);
   }
