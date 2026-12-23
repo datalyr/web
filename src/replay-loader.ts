@@ -293,6 +293,9 @@ export class ReplayLoader {
   }
 
   stop(discard: boolean): void {
+    // Also while the module is still loading: its onload must not start a recording.
+    this.wanted = false;
+    this.mode = null;
     if (!this.recorder) return;
     this.running = null;
     try { this.recorder.stop(discard); } catch { /* best-effort */ }
