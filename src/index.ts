@@ -131,7 +131,7 @@ class Datalyr {
   private explicitConfigKeys: ReadonlySet<string> = new Set();
   private superProperties: Record<string, any> = {};
   private userProperties: Record<string, any> = {};
-  private traitsCleared = 0; // logout, opt-out, withdrawn consent: see storeTraits()
+  private traitsVersion = 0; // moves on with every write, logout, opt-out and withdrawn consent
   private optedOut = false;
   // Consent preferences (setConsent). null = not set → no consent-based restriction.
   private consent: ConsentConfig | null = null;
@@ -532,6 +532,7 @@ class Datalyr {
         try {
           const deviceId = this.identity.getAnonymousId();
           const loadedUserId = this.identity.getUserId();
+          const storedEmailId = storage.getString('dl_user_id_pii');
           // Read before the wait: an identify() right after init() lands during it, and the
           // stored traits must not replace the ones it just set.
           const traitGeneration = this.identity.getIdentityGeneration();
@@ -544,8 +545,8 @@ class Datalyr {
           const storedTraits = plainTraits(await storage.getEncrypted('dl_user_traits', {}));
           if (this.identity.getIdentityGeneration() === traitGeneration) {
             this.userProperties = storedTraits;
-          } else if (loadedUserId && this.identity.getUserId() === loadedUserId &&
-              this.identity.getAnonymousId() === deviceId && Object.keys(storedTraits).length > 0) {
+          } else if (Object.keys(storedTraits).length > 0 && this.identity.getAnonymousId() === deviceId &&
+              await this.isStoredUser(loadedUserId, storedEmailId)) {
             // init() then identify() of the SAME user: keep the traits stored earlier and let
             // this call's win, or the write waiting behind the key would erase them.
             this.userProperties = { ...storedTraits, ...this.userProperties };
@@ -1149,11 +1150,17 @@ class Datalyr {
     this.identifyAs(userId, traits, options?.provisional === true ? 'provisional' : null);
   }
 
-  /** Store the traits encrypted. A write still running when they are cleared must not bring them back. */
+  /** Is the current user the one stored when this page opened? An email id is stored encrypted. */
+  private async isStoredUser(loadedUserId: string | null, storedEmailId: string | null): Promise<boolean> {
+    let stored: unknown = loadedUserId;
+    if (!stored && storedEmailId) stored = await dataEncryption.decrypt(storedEmailId).catch(() => null);
+    return typeof stored === 'string' && stored !== '' && this.identity.getUserId() === stored;
+  }
+
+  /** Store the traits encrypted. A write overtaken by a newer one, or by a logout, is not stored. */
   private async storeTraits(): Promise<void> {
-    const cleared = this.traitsCleared;
-    await storage.setEncrypted('dl_user_traits', this.userProperties);
-    if (cleared !== this.traitsCleared) storage.remove('dl_user_traits');
+    const version = ++this.traitsVersion;
+    await storage.setEncrypted('dl_user_traits', this.userProperties, () => version === this.traitsVersion);
   }
 
   private identifyAs(userId: string, traits: UserTraits = {}, kind: UserIdKind): void {
@@ -1474,7 +1481,7 @@ class Datalyr {
     // rotates, so none of the next user's events are sent under the old session.
     this.replay?.stop(true);
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     // Clear super properties too — they'd otherwise keep attaching the previous user's
     // values to the next user's events (cross-user contamination on shared devices).
     this.superProperties = {};
@@ -1712,7 +1719,7 @@ class Datalyr {
     this.disposeMarketingLinkDecorators();
     // Purge PII at rest.
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     // D02: deleting the keys is not enough on its own — an encrypted hydration
     // started during init() may still be in flight, and it would restore the
     // opted-out visitor's email a tick after we erased it. Bumping the identity
@@ -1845,7 +1852,7 @@ class Datalyr {
     this.autoIdentify = undefined;
     this.autoIdentifyStopped = true;
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     // D02: see optOut() — the in-flight encrypted hydration has to be
     // invalidated too, or it restores the user we just purged.
     this.identity.invalidateIdentity();
@@ -4005,7 +4012,7 @@ class Datalyr {
     // Clear any remaining data
     this.superProperties = {};
     this.userProperties = {};
-    this.traitsCleared += 1;
+    this.traitsVersion += 1;
     this.errors = [];
     this.earlyCalls = null;
     this.extraLinkSignals = false;

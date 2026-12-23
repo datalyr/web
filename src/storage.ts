@@ -14,7 +14,7 @@ interface StorageWrapper {
   keys(): string[];
   // SEC-03: Encrypted storage methods
   getEncrypted(key: string, defaultValue?: any): Promise<any>;
-  setEncrypted(key: string, value: any): Promise<boolean>;
+  setEncrypted(key: string, value: any, current?: () => boolean): Promise<boolean>;
 }
 
 class SafeStorage implements StorageWrapper {
@@ -301,11 +301,13 @@ class SafeStorage implements StorageWrapper {
    * @returns Success boolean
    * @throws Error if encryption is not available or fails
    */
-  async setEncrypted(key: string, value: any): Promise<boolean> {
+  async setEncrypted(key: string, value: any, current: () => boolean = () => true): Promise<boolean> {
     const fullKey = this.prefix + key;
 
     // FIXED: encrypt() now throws instead of returning null
     const encrypted = await dataEncryption.encrypt(value);
+    // Replaced or cleared while it was being encrypted: writing it now would undo that.
+    if (!current()) return false;
 
     // Store encrypted data
     if (this.storage) {
