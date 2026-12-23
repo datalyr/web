@@ -1,5 +1,5 @@
 /**
- * The stored email and traits are encrypted with a key made from the visitor id.
+ * The stored email and traits are encrypted with a key that belongs to the visitor.
  * reset() and an account switch change that id. The next page must still know the
  * user, and text it cannot decrypt must never be used as the user id.
  */
@@ -106,6 +106,52 @@ describe('identity across a visitor id change', () => {
     await settle();
     open().identify('acct_1', { plan: 'team' });
     expect((await nextPage()).userProperties).toEqual({ email: A, plan: 'team' });
+  });
+
+  test.each([[{}], [{ plan: 'team' }]])('the same with an email as the user id, called with %j', async (traits) => {
+    (await nextPage()).identify(A, { email: A, plan: 'pro', name: 'Ana' });
+    await settle();
+    const sdk = open();
+    sdk.identify(A, traits);
+    await sdk.ready();
+    await settle();
+    const expected = { email: A, plan: 'pro', name: 'Ana', ...traits };
+    expect(sdk.userProperties).toEqual(expected);
+    expect((await nextPage()).userProperties).toEqual(expected);
+  });
+
+  test('another user right after init() does not get the traits stored earlier', async () => {
+    (await nextPage()).identify(A, { email: A, name: 'Ana' });
+    await settle();
+    open().identify(B, { email: B });
+    expect((await nextPage()).userProperties).toEqual({ email: B });
+  });
+
+  test('two writes finishing out of order: the newer user stays stored', async () => {
+    const encrypt = nodeCrypto.subtle.encrypt.bind(nodeCrypto.subtle);
+    const sdk = await nextPage();
+    let calls = 0;
+    const spy = jest.spyOn(nodeCrypto.subtle, 'encrypt').mockImplementation(async (...args: any[]) => {
+      calls += 1;
+      if (calls <= 2) await new Promise((r) => setTimeout(r, 50)); // the first user's id and traits are slow
+      return encrypt(...args);
+    });
+    sdk.identify(A, { email: A });
+    sdk.reset();
+    sdk.identify(B, { email: B });
+    await settle();
+    spy.mockRestore();
+    const next = await nextPage();
+    expect(next.getUserId()).toBe(B);
+    expect(next.userProperties).toEqual({ email: B });
+  });
+
+  test('a page that cannot read the stored email leaves it when another tab has a new visitor', async () => {
+    const sdk = await nextPage();
+    localStorage.setItem('dl_dl_anonymous_id', 'anon_99999999-2222-4333-8444-555555555555'); // the other tab's login
+    localStorage.setItem('dl_dl_user_id_pii', btoa('x'.repeat(60)));
+    await sdk.identity.hydrateEncryptedUserId();
+    expect(localStorage.getItem('dl_dl_user_id_pii')).not.toBeNull();
   });
 
   test.each([

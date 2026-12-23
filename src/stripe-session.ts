@@ -46,8 +46,8 @@ const MAX_SCAN_BYTES = 65536;
 /** Bodies worth scanning. Stripe ids arrive as JSON or text, never as binary. */
 const SCANNABLE_TYPE_RE = /(json|text|javascript)/i;
 
-/** Live streams and framework payloads: never a create-session answer, and possibly endless. */
-const STREAM_TYPE_RE = /(event-stream|x-component|ndjson|jsonl|json-seq|grpc)/i;
+/** Live streams: never a create-session answer, and possibly endless. */
+const STREAM_TYPE_RE = /(event-stream|ndjson|jsonl|json-seq|grpc)/i;
 
 /**
  * The longest our copy of a body is read. While it is open, a page that cancels its own

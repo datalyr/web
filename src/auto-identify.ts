@@ -40,7 +40,7 @@ export class AutoIdentifyManager {
   // refer-a-friend/"email this to" forms. Capturing these identifies the visitor as
   // someone else (and feeds that person's email to Meta advanced matching).
   private static THIRD_PARTY_EMAIL_FIELD =
-    /(recipient|friend|gift|(^|[^p])refer|invite|colleague|coworker|share|to[-_]?email|email[-_]?to(?![a-z])|second(ary)?[-_]?email)/i; // not "preferred_email", "email_token"
+    /(recipient|friend|gift|(^|[^p])refer|p(?!refer(red|ence))refer|invite|colleague|coworker|share|to[-_]?email|email[-_]?to(?!ken)|second(ary)?[-_]?email)/i; // not "preferred_email", "email_token"
 
   constructor(config: AutoIdentifyConfig = {}) {
     this.config = {
@@ -141,9 +141,12 @@ export class AutoIdentifyManager {
       'input[type="email"], input[name*="email" i], input[id*="email" i], input[autocomplete="email"]'
     ));
     // Drop third-party (gift/recipient/refer-a-friend) email fields.
-    // Neither is a checkbox ("email_marketing") nor a hidden field ("email_list_id").
-    const candidates = all.filter(i =>
-      !['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(i.type) && !this.isThirdPartyEmailField(i));
+    // Nor is a checkbox ("email_marketing") the visitor's email.
+    const usable = all.filter(i =>
+      !['checkbox', 'radio', 'submit', 'button'].includes(i.type) && !this.isThirdPartyEmailField(i));
+    // A hidden field ("email_list_id") counts only where there is no visible one.
+    const visible = usable.filter(i => i.type !== 'hidden');
+    const candidates = visible.length > 0 ? visible : usable;
     if (candidates.length === 0) return null;
     if (candidates.length === 1) return candidates[0];
     // Multiple remain → prefer an explicit autocomplete="email" (the visitor's own field).
