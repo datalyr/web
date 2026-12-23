@@ -7,33 +7,33 @@ import {
   shopifyPageConfiguresTikTokAppPixel,
 } from './container';
 
-const PIXEL = '1045217738333459';
-const GOOGLE_TAG = 'G-WSYJCRME4P';
-const TIKTOK_CODE = 'DAN3HEJC77U719D2B0H0';
+const PIXEL = '1000000000000001';
+const GOOGLE_TAG = 'G-TEST123456';
+const TIKTOK_CODE = 'TESTPIXELCODE0000001';
 
-// Entries trimmed from real storefronts' content_for_header (Shopify's inline
+// Entries in the shape of a storefront's content_for_header (Shopify's inline
 // web-pixels bootstrap). Each `configuration` is a JSON document serialized as
 // a string inside the JS object literal; the Google app nests one more level.
 function fbAppEntry(pixelId: string): string {
-  return String.raw`{"id":"2046230576","configuration":"{\"pixel_id\":\"` + pixelId
+  return String.raw`{"id":"1001","configuration":"{\"pixel_id\":\"` + pixelId
     + String.raw`\",\"pixel_type\":\"facebook_pixel\"}","eventPayloadVersion":"v1","runtimeContext":"OPEN","scriptVersion":"96420dbe9ea96c426a1b7f364f977719","type":"APP","apiClientId":2329312,"privacyPurposes":["ANALYTICS","MARKETING","SALE_OF_DATA"]}`;
 }
 function googleAppEntry(tagIds: string[]): string {
   const ids = tagIds.map((id) => String.raw`\\\"` + id + String.raw`\\\"`).join(',');
-  return String.raw`{"id":"299434074","configuration":"{\"config\":\"{\\\"google_tag_ids\\\":[` + ids
-    + String.raw`],\\\"target_country\\\":\\\"US\\\",\\\"gtag_events\\\":[{\\\"type\\\":\\\"page_view\\\",\\\"action_label\\\":\\\"G-WSYJCRME4P\\\"}],\\\"enable_monitoring_mode\\\":false}\"}","eventPayloadVersion":"v1","runtimeContext":"OPEN","scriptVersion":"a3321ca85cf5aaf6b57585fcd8d67b3a","type":"APP","apiClientId":1780363,"privacyPurposes":[]}`;
+  return String.raw`{"id":"1002","configuration":"{\"config\":\"{\\\"google_tag_ids\\\":[` + ids
+    + String.raw`],\\\"target_country\\\":\\\"US\\\",\\\"gtag_events\\\":[{\\\"type\\\":\\\"page_view\\\",\\\"action_label\\\":\\\"G-TEST123456\\\"}],\\\"enable_monitoring_mode\\\":false}\"}","eventPayloadVersion":"v1","runtimeContext":"OPEN","scriptVersion":"a3321ca85cf5aaf6b57585fcd8d67b3a","type":"APP","apiClientId":1780363,"privacyPurposes":[]}`;
 }
 function tiktokAppEntry(code: string, apiClientId = 4383523): string {
-  return String.raw`{"id":"2776596528","configuration":"{\"pixelCode\":\"` + code
+  return String.raw`{"id":"1003","configuration":"{\"pixelCode\":\"` + code
     + String.raw`\"}","eventPayloadVersion":"v1","runtimeContext":"STRICT","scriptVersion":"22e92c2ad45662f435e4801458fb78cc","type":"APP","apiClientId":` + apiClientId + '}';
 }
-const OTHER_APP_ENTRY = String.raw`{"id":"2785902640","configuration":"{\"workspaceId\":\"4uC8H8OMn0\",\"ingestUrl\":\"https:\/\/ingest.datalyr.com\"}","eventPayloadVersion":"v1","runtimeContext":"STRICT","scriptVersion":"c13fc9e2d4a88a12e52f914500f62e6f","type":"APP","apiClientId":244540211201}`;
+const OTHER_APP_ENTRY = String.raw`{"id":"1004","configuration":"{\"workspaceId\":\"wsTest0001\",\"ingestUrl\":\"https:\/\/ingest.datalyr.com\"}","eventPayloadVersion":"v1","runtimeContext":"STRICT","scriptVersion":"c13fc9e2d4a88a12e52f914500f62e6f","type":"APP","apiClientId":244540211201}`;
 // Same pixel id, different pixel type: must not trigger companion mode.
 const LOOKALIKE_ENTRY = String.raw`{"id":"1","configuration":"{\"pixel_id\":\"${PIXEL}\",\"pixel_type\":\"tiktok_pixel\"}","runtimeContext":"STRICT","type":"APP","apiClientId":1}`;
 
 function addShopifyPixelsConfig(entries: string[]): void {
   const script = document.createElement('script');
-  script.text = '(function(){var wpmLoader=function(){};wpmLoader({shopId: 70509658160,'
+  script.text = '(function(){var wpmLoader=function(){};wpmLoader({shopId: 10000000001,'
     + 'storefrontBaseUrl: "https://example.shop",surface: "storefront-renderer",'
     + 'enabledBetaFlags: ["0fa89373"],webPixelsConfigList: [' + entries.join(',') + '],'
     + 'isMerchantRequest: false,effectiveTopLevelDomain: ""});})();';

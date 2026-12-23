@@ -14,7 +14,7 @@
  * attributes, localStorage and number of writes as before.
  *
  * The page is https://www.shop.example.com, so the root-domain cookie carries
- * `domain=.example.com` and `Secure`, as on a real customer site.
+ * `domain=.example.com` and `Secure`, as on a real site.
  */
 
 import { IdentityManager } from './identity';

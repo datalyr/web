@@ -414,7 +414,6 @@ export class Recorder implements ReplayRecorder {
     const q = this.seq++;
     let v = '';
     try { v = this.ctx.getVisitorId(); } catch { /* keep empty */ }
-    // Envelope: see datalyr-v2 docs/implementation/session-replay-2026-09-26/CHECKLIST.md "Interfaces".
     const heat = this.mode === 'heat';
     const body = `{"w":${JSON.stringify(this.ctx.workspaceId)},"s":${JSON.stringify(this.sid)},"v":${JSON.stringify(v)},`
       + `"p":${JSON.stringify(this.pageLoadId)},"q":${q},"sv":${JSON.stringify(this.ctx.sdkVersion)},`

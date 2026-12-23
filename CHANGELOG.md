@@ -24,7 +24,7 @@ Minor version. Every new feature below is off until its remote switch (or init o
 - Consent pending marker (inside `consent_tools`): `consent_detected` now carries the SDK's final answer per purpose, by the same precedence as the destination gate (`setConsent()` > Shopify Customer Privacy > banner > Google consent mode), with `source` naming who answered (`site`, `shopify`, or the tools). While a supported banner says consent is required here and not given yet, and nobody answered marketing, events carry `consent_detected: { pending: true, source: '<banner>' }` (no purpose keys) so server senders can skip them. Each tool's own signal decides: OneTrust `IsAlertBoxClosed()` and `GetDomainData().ShowAlertNotice`, Cookiebot `hasResponse` and `regulations`, Usercentrics `isConsentRequired()`, Didomi `shouldConsentBeCollected()`, CookieYes `isUserActionCompleted` or its `cookieyes-consent` cookie; a tool that has not loaded its API yet counts as pending while on the page. The marker stays for the page (not dropped at the 30-minute watch cap) until the banner answers. `consent_detected` is still absent when no consent tool is on the page. Browser holding of marketing destinations uses the same check, so a banner that says no consent is needed in this region no longer holds pixels, and browser and server agree; a genuinely unanswered banner still holds them (held events dropped at 30 minutes). Off = no change.
 - First-party modules (remote config keys `first_party_modules` and `google_tag_gateway`, each off unless exactly `true`): when dl.js itself was served from the customer's own domain (its own script src is https, not a datalyr.com host, path `/dl.js`), `dl.pixels.<v>.js` and `dl.replay.<v>.js` load from that origin instead of `https://track.datalyr.com`, and the Google tag loads as `https://<own domain>/gtg/<ID>/?id=<ID>` (id upper case; `G-`, `AW-`, `GT-`, `DC-` or `GTM-` and 4 to 15 letters or digits, the edge's rule) instead of `https://www.googletagmanager.com/gtag/js?id=<ID>`; `gtag('config')` calls are unchanged. A first-party load that errors, or loads without the module registering (e.g. a site answering every path with its HTML page), falls back once to the usual host; never on a timer (a slow first load is waited for, so a module or the Google tag is never loaded twice). Without `document.currentScript`, only a script tag ending in `/dl.js` or `/dl.min.js` with `data-workspace-id` is taken as dl.js. Off = the same URLs as before.
 - Safari 7-day limit: when the script's own `__dl_visitor_id` cookie is gone (Safari deletes cookies written by JavaScript after 7 days), the script now restores the visitor from `__dl_vid_s`, a copy the site's own server sets (a server-set cookie keeps its lifetime). It is read before this origin's localStorage copy and never overrides a live `__dl_visitor_id`. Only a value of the exact shape the script generates (`anon_` + a lowercase UUID), present once (or as identical copies), is trusted; anything else is ignored. When used, the script rewrites its own cookie and `dl_dl_anonymous_id` to it. `reset()` expires it (and ignores the old value later if it could not be deleted); `optOut()`, `setConsent({ analytics: false })` and a Shopify consent decline expire it. Without the cookie nothing changes: the same cookie, value, attributes, localStorage writes and first event as 1.10.0.
-- Klaviyo (FX-126, off by default): with the dashboard switch `klaviyoSessionToken` in the container config, a DATALYR-signed link token (`dlk1` / `dlk2` shape only, never a raw profile id) from `dl_kprofile_id` is kept, encrypted, for the browser session, never past a `dlk2` token's own expiry, and added as `external_ids.klaviyo` to each later `view_item`, `add_to_cart` and `checkout_started` in that session. Ingest verifies it on every event. `init()` cannot turn it on. Withdrawn marketing consent, a new session or the switch going off drops it. Raw ids keep today's one-shot behaviour. Off: nothing changes.
+- Klaviyo (off by default): with the dashboard switch `klaviyoSessionToken` in the container config, a DATALYR-signed link token (`dlk1` / `dlk2` shape only, never a raw profile id) from `dl_kprofile_id` is kept, encrypted, for the browser session, never past a `dlk2` token's own expiry, and added as `external_ids.klaviyo` to each later `view_item`, `add_to_cart` and `checkout_started` in that session. Ingest verifies it on every event. `init()` cannot turn it on. Withdrawn marketing consent, a new session or the switch going off drops it. Raw ids keep today's one-shot behaviour. Off: nothing changes.
 - App-store click signals, off by default. When the server's config sets `app_click_signals: true` (and tracking is allowed, `privacyMode` is not `'strict'`, and `enableFingerprinting` is not `false`), `trackAppDownloadClick` adds `click_signals` (`screen_w`, `screen_h`, `dpr`, `tz`, `tz_offset_min`, `language`, `languages`) to `$app_download_click`. With an IP echo URL configured (`clickSignalsEchoUrl` at init, or `app_click_signals_echo_url` from the server; https only) it also adds `ip_v4_token`, a server-signed token, and the redirect waits at most 800 ms for it. With the flag off nothing changes: same properties, no extra request, no added wait.
 - Destination pixels (`dl.pixels`): the Snap Pixel (#42), Pinterest Tag (#48), Reddit Pixel (#46) and Microsoft UET tag (#45). Each loads only when ingest's `/container-scripts` config names it, which happens only once that platform's server switch is on (all off today). Each event carries the same id the server sender uses, so the platform counts it once. With `consent_tools` on, each one waits for its consent rule like the other destinations. The pixel keys `pinterest`, `reddit`, `microsoft`, `ga4` and `snapchat` are registered (#43); `ga4` has no pixel yet and is ignored.
 - Google Ads conversion with the server transaction id (#44): when the Container's Google tag config carries `conversions` (sent by ingest only behind its own flag), the listed events also fire `gtag('event', 'conversion', { send_to, transaction_id, value, currency })` with the id the server uses. Also fixes the managed Google tag stub (no switch).
@@ -105,16 +105,16 @@ These versions shipped only through the CDN (`dl.js`) and were never published t
 
 - Dashboard settings that never reached the visitors they were for:
   - **"Honor GPC" turned off.** The setting arrives with the container, which never starts for a visitor GPC holds, so the merchant's choice never applied to them (Brave, DuckDuckGo, Firefox with GPC). A visitor held only by GPC now asks `GET /sdk-consent-policy?ws=` (no body, no cookies, no visitor id; the request Shopify stores already make) and, on an explicit `respectGlobalPrivacyControl: false`, is released: the held landing pageview is sent and everything init skipped starts. Nothing is asked for any other visitor. A snippet value still wins; opt-out, `setConsent`, a Shopify decline, strict mode and DNT turned on in the snippet still block.
-  - **Auto-identify on Shopify.** The decision was made once at init, before a container started after consent delivered the dashboard's `autoIdentify`, so email capture never ran on Shopify (dainti: 0 `$identify` from dl.js in 30 days). It now starts when that config arrives (or, with no container coming, on a late Shopify grant or a GPC release), never ahead of it, and the dashboard turning it off (or strict mode) stops one already running. Gates: tracking allowed and marketing not declined (Shopify or `setConsent`). Once withdrawn on a page it resumes on the next page load, as before.
+  - **Auto-identify on Shopify.** The decision was made once at init, before a container started after consent delivered the dashboard's `autoIdentify`, so email capture never ran on Shopify. It now starts when that config arrives (or, with no container coming, on a late Shopify grant or a GPC release), never ahead of it, and the dashboard turning it off (or strict mode) stops one already running. Gates: tracking allowed and marketing not declined (Shopify or `setConsent`). Once withdrawn on a page it resumes on the next page load, as before.
 - Also started late, once each: the landing attribution capture, Checkout Session capture, and Stripe Payment Link decoration — after the dashboard config of a container starting on that page has arrived (it can still say no: Honor DNT, strict mode), and each Payment Link write re-checks tracking and marketing consent. Payment Link decoration now also needs marketing consent, at init too: it is what a marketing withdrawal tears down, and a stamped link is not undone.
 
 ## 1.9.7
 
-- Shopify: on a product page, dl.js sends `view_item` itself when Shopify will not run the Datalyr Web Pixel for the visitor. The pixel needs analytics and marketing consent, so in a consent region (e.g. the UK) where the visitor never answers the banner it stays silent, while dl.js may still track when the merchant chose not to wait for consent. On dainti that left 5% of UK product-page visitors with a view_item against 98% in the US, and no Meta ViewContent for the rest. The event carries the pixel's fields (`product_id`, `variant_id`, titles, `price`, `currency`, `product_url`, …) from Shopify's inline product data, plus `tracked_via: "dl_storefront"`. Once per page load, after the landing pageview, held up to 2 seconds (sent at once when the page is left or another event is tracked): a visitor who accepts the banner in that window gets the pixel's copy instead, so the view is not counted twice. The variant is `?variant=`, else the product form's (Shopify's selected or first available), else the first. Where the pixel runs (analytics and marketing allowed) dl.js sends nothing, and it never sends while the Customer Privacy API has not answered. Same gate as every other dl.js event: an explicit decline blocks it, a marketing decline is carried in its `consent`. No change on stores that wait for consent and visitors who have not answered. Skipped when the page already sent its own `view_item`. Search results pages (`/search?q=`) get the pixel's `search` the same way (`query`, `results_count` = products on the page, as the pixel counts them), so Meta Search is not lost either. Skipped in the theme editor. Controlled by the existing "Wait for consent" setting; `init({ shopifyAutoViewItem: false })` turns it off in code.
+- Shopify: on a product page, dl.js sends `view_item` itself when Shopify will not run the Datalyr Web Pixel for the visitor. The pixel needs analytics and marketing consent, so in a consent region (e.g. the UK) where the visitor never answers the banner it stays silent, while dl.js may still track when the merchant chose not to wait for consent. Most product-page visitors there had no `view_item`, and no Meta ViewContent. The event carries the pixel's fields (`product_id`, `variant_id`, titles, `price`, `currency`, `product_url`, …) from Shopify's inline product data, plus `tracked_via: "dl_storefront"`. Once per page load, after the landing pageview, held up to 2 seconds (sent at once when the page is left or another event is tracked): a visitor who accepts the banner in that window gets the pixel's copy instead, so the view is not counted twice. The variant is `?variant=`, else the product form's (Shopify's selected or first available), else the first. Where the pixel runs (analytics and marketing allowed) dl.js sends nothing, and it never sends while the Customer Privacy API has not answered. Same gate as every other dl.js event: an explicit decline blocks it, a marketing decline is carried in its `consent`. No change on stores that wait for consent and visitors who have not answered. Skipped when the page already sent its own `view_item`. Search results pages (`/search?q=`) get the pixel's `search` the same way (`query`, `results_count` = products on the page, as the pixel counts them), so Meta Search is not lost either. Skipped in the theme editor. Controlled by the existing "Wait for consent" setting; `init({ shopifyAutoViewItem: false })` turns it off in code.
 
 ## 1.9.6
 
-- Identity: the visitor id is also kept on the stored session record, and recovered from it when a page load finds the session but neither the `__dl_visitor_id` cookie nor `dl_anonymous_id`. Meta's in-app browsers reload the ad landing page mid-session in exactly that state (about 2% of Instagram and 1% of Facebook in-app sessions, against 0.2% elsewhere), which used to mint a new visitor and split one visit in two, so a purchase could land on a visitor with none of the earlier funnel steps. A cookie or `dl_anonymous_id` that is present still wins; `reset()` starts a new session carrying the new id, so a logged-out visitor is never recovered; nothing is written while ids must stay in memory (opt-out, GPC, DNT at init). The first event after a recovery carries `visitor_recovered: "session"`. Only a live session record counts (active, last activity within `sessionTimeout`): an expired one means the visit is over and a fresh id is minted, as before. The record carries the id only while tracking is allowed: `optOut()` and a consent withdrawal remove it at once, a grant adds it back, a visitor whose id must stay in memory for now (on Shopify, until the Customer Privacy API answers) is recovered into memory only and written on a grant, and a tab never stamps its id over a newer one another tab set (`reset()` on logout).
+- Identity: the visitor id is also kept on the stored session record, and recovered from it when a page load finds the session but neither the `__dl_visitor_id` cookie nor `dl_anonymous_id`. Meta's in-app browsers reload the ad landing page mid-session in exactly that state, which used to mint a new visitor and split one visit in two, so a purchase could land on a visitor with none of the earlier funnel steps. A cookie or `dl_anonymous_id` that is present still wins; `reset()` starts a new session carrying the new id, so a logged-out visitor is never recovered; nothing is written while ids must stay in memory (opt-out, GPC, DNT at init). The first event after a recovery carries `visitor_recovered: "session"`. Only a live session record counts (active, last activity within `sessionTimeout`): an expired one means the visit is over and a fresh id is minted, as before. The record carries the id only while tracking is allowed: `optOut()` and a consent withdrawal remove it at once, a grant adds it back, a visitor whose id must stay in memory for now (on Shopify, until the Customer Privacy API answers) is recovered into memory only and written on a grant, and a tab never stamps its id over a newer one another tab set (`reset()` on logout).
 
 ## 1.9.5
 
@@ -217,7 +217,7 @@ All notable changes to this project will be documented in this file.
   conversion only as NAMES via the UTMs, and a name join back to synced spend breaks
   retroactively for a whole reporting period the moment a buyer renames a campaign
   mid-flight, and collapses when two ads share a name. These are the web leg of the same
-  chain the edge worker records at click time and the mobile SDKs carry across the
+  chain the server records at click time and the mobile SDKs carry across the
   web→app bridge.
 
   They are analytics-scoped, not marketing-scoped: they identify the AD, not the person,
@@ -249,9 +249,8 @@ All notable changes to this project will be documented in this file.
   clear it, so a logout→login always rebuilds the link. Plugin `identify` handlers still run
   on every call — their contract is unchanged.
 - **Auto-identify emits one event instead of two.** It emitted `$auto_identify` and then
-  called `identify()`, producing a second event ~1ms later with the same email (measured: a
-  perfect 379/379/379 split over 7 days on one workspace). Nothing on the platform ever read
-  `$auto_identify`, so it is gone; the detector name is preserved as an `auto_identify_source`
+  called `identify()`, producing a second event ~1ms later with the same email. Nothing
+  read `$auto_identify`, so it is gone; the detector name is preserved as an `auto_identify_source`
   trait on `$identify`.
 - **A PII `user_id` is no longer written to localStorage in the clear.** Auto-identify makes
   the raw email the `user_id`, and `dl_user_id` held it unencrypted while the same address was
@@ -262,9 +261,8 @@ All notable changes to this project will be documented in this file.
   being written in the clear — event delivery is never gated on encryption. **`user_id` on the
   wire is unchanged.**
 - **A 403 no longer destroys the batch.** Every 4xx except 408 was treated as permanent and
-  dropped. A 403 from ingest means "origin not allowed" — server configuration, which changes:
-  a 2026-07-13 regression 403'd three workspaces and was fixed 11 days later, by which point
-  every event had been discarded. A 403 now parks events in the offline queue behind a
+  dropped. A 403 from ingest means "origin not allowed" — server configuration, which changes,
+  so every event sent until the setting was corrected was lost. A 403 now parks events in the offline queue behind a
   5-minute backoff, like a 429. A 400/401 is still permanent and still dropped.
 - **Dropped events are now visible.** A permanent drop used to be a debug-gated log line and
   nothing else. It now warns unconditionally and is counted in a new `getStats()`
@@ -314,7 +312,7 @@ All notable changes to this project will be documented in this file.
   consent feature for a whole install class (unfixable server-side). The gate now activates on
   RUNTIME detection of `window.Shopify.customerPrivacy` (fail-open when absent), and the
   mid-session `visitorConsentCollected` listener is likewise no longer `config.platform`-gated.
-- **X-1 (LEGAL/consent): consent withdrawal now stops the Stripe/CC link decorators.** The Stripe
+- **Consent withdrawal now stops the Stripe/CC link decorators.** The Stripe
   Payment Link + CheckoutChamp outbound-link `MutationObserver`s were torn down only in
   `destroy()`, so after a CMP withdrawal (`setConsent({marketing:false})`), an `optOut()`, or a
   Shopify decline they kept rewriting every outbound href with `client_reference_id=<visitorId>`
@@ -357,7 +355,7 @@ All notable changes to this project will be documented in this file.
   that window, or a fast bounce, lost the click id entirely. `initializeAsync` now calls
   `getAttributionData()` at the very top (before any await), warming the query-param cache and
   persisting first/last touch immediately.
-- **9.A.6: `gbraid`/`wbraid`/`rdt_cid`/`obclid`/`irclid`/`ko_click_id` now map to their real
+- **`gbraid`/`wbraid`/`rdt_cid`/`obclid`/`irclid`/`ko_click_id` now map to their real
   source** (google/google/reddit/outbrain/impact/klaviyo) in `determineSource` instead of the
   generic `paid` fallback.
 - **terminal unload no longer beacons the already-persisted offline backlog (duplicate
@@ -409,7 +407,7 @@ All notable changes to this project will be documented in this file.
 
 ## [1.7.4] - 2026-06-11
 
-### Added — Stripe Payment Link auto-decoration (D1, default ON)
+### Added — Stripe Payment Link auto-decoration (default ON)
 - **`<a href>` links to `buy.stripe.com`** (exact-host match via the URL API — never
   substring, never `checkout.stripe.com`) are automatically stamped with
   `client_reference_id=<visitor_id>` (only if absent; merchant-set wins; visitor id must
@@ -430,14 +428,10 @@ All notable changes to this project will be documented in this file.
 
 ## [1.7.3] - 2026-06-10
 
-Fixes from the 2026-06-10 full-stack review (Web SDK section). FSR ids reference
-`docs-v2/FULL_STACK_REVIEW_2026-06-10.md`.
-
 ### Fixed — attribution (HIGH)
 - **UTM attribution restored.** `captureAttribution()` stripped the `utm_`
-  prefix, so events carried `source`/`campaign` while ingest and every attribution
-  MV/lookup pipe key on `utm_source`/`utm_campaign` — the UTM leg of web attribution was
-  dead. We now emit BOTH the canonical `utm_*` keys (what the server reads) and the
+  prefix, so events carried `source`/`campaign` while the server reads
+  `utm_source`/`utm_campaign`, so UTMs were missing from web attribution. We now emit BOTH the canonical `utm_*` keys (what the server reads) and the
   stripped aliases (dashboards / `determineSource`). (`src/attribution.ts`)
 - **Stale `_fbc` for repeat ad clicks.** A new `fbclid` over an existing 90-day
   `_fbc` never refreshed it, so Meta received the old campaign's click id / creation time.
@@ -517,7 +511,7 @@ Fixes from the 2026-06-10 full-stack review (Web SDK section). FSR ids reference
 - **Regression tests** for the queue's data-loss / double-send paths
   (`src/queue.test.ts`) — the file previously had zero coverage.
 
-### Fixed (attribution correctness — from the deep web-SDK review)
+### Fixed (attribution correctness)
 - **Last-touch attribution is no longer overwritten with `direct`/`none` on internal
   navigations** — including same-site full-page navigation on classic multi-page stores.
   `determineSource()`/`determineMedium()` floor to `direct`/`none`, which made the "has
@@ -535,7 +529,7 @@ Fixes from the 2026-06-10 full-stack review (Web SDK section). FSR ids reference
 - **`sdk_version` now reports `1.7.1`** instead of the stale hardcoded `1.6.5`, so ingested
   data reflects which clients have these fixes. (`src/index.ts`)
 
-### Fixed (consent / privacy — from the deep web-SDK review)
+### Fixed (consent / privacy)
 - **`optOut()` now actually stops tracking and clears PII.** Previously it set a flag and
   cleared only the in-memory live queue — events persisted *before* opt-out still drained
   on the next periodic/on-load tick (the queue had no consent gate), and stored PII was
@@ -559,12 +553,12 @@ Fixes from the 2026-06-10 full-stack review (Web SDK section). FSR ids reference
   cross-user contamination on shared devices (the next user was never re-captured, and the
   prior user's email / super-props / touchpoints leaked into their events). (`src/index.ts`)
 
-### Added (multi-touch journey — from the deep review)
+### Added (multi-touch journey)
 - **Customer-journey touchpoints are now recorded** (one per session) so `touchpoint_count`
   and `days_since_first_touch` are real signals. `addTouchpoint()` previously had no
   callers, so the journey was always empty. (`src/index.ts`, `src/attribution.ts`)
 
-### Fixed (pixel + lifecycle — from the deep review)
+### Fixed (pixel + lifecycle)
 - **TikTok standard conversions are no longer mis-categorized.** The TikTok event map was
   keyed on Meta-style names (`'Purchase'`) but looked up with the raw event (`'purchase'`),
   so every standard event fell through and fired as a literal custom event. Now keyed on
@@ -638,7 +632,7 @@ Fixes from the 2026-06-10 full-stack review (Web SDK section). FSR ids reference
 - `platform` is intentionally NOT remote-configurable — it's an install-time
   snippet attribute (`data-platform`), because CheckoutChamp behaviors run before
   the remote config arrives.
-- A missing/older worker (no `config` envelope) is a no-op: built-in defaults stand.
+- A missing or older server answer (no `config` envelope) is a no-op: built-in defaults stand.
 
 ## [1.2.1] - 2025-01
 
@@ -653,7 +647,7 @@ Fixes from the 2026-06-10 full-stack review (Web SDK section). FSR ids reference
 - Cleaned up README documentation
 
 ### Fixed
-- All critical issues from security audit have been addressed:
+- Security and correctness:
   - Attribution type checking now correctly validates source/medium/clickId/campaign
   - Session timeout defaults to 60 minutes (matching documentation)
   - All public methods properly check initialization state

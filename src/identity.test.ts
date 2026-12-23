@@ -1,6 +1,6 @@
 /**
  * IdentityManager tests: the _dl_vid cross-domain bridge must not be an identity-takeover
- * footgun (FSR-50), and a freshly generated id is gated on consent at init (FSR-107).
+ * footgun, and a freshly generated id is gated on consent at init.
  */
 
 import { IdentityManager } from './identity';
@@ -15,7 +15,7 @@ function clearAll(): void {
   cookies.remove('__dl_visitor_id');
 }
 
-describe('IdentityManager — _dl_vid adoption (FSR-50)', () => {
+describe('IdentityManager — _dl_vid adoption', () => {
   beforeEach(() => { clearAll(); setUrl(''); });
   afterEach(() => { clearAll(); setUrl(''); });
 
@@ -44,7 +44,7 @@ describe('IdentityManager — _dl_vid adoption (FSR-50)', () => {
   });
 });
 
-describe('IdentityManager — consent-gated persistence (FSR-107)', () => {
+describe('IdentityManager — consent-gated persistence', () => {
   beforeEach(() => { clearAll(); setUrl(''); });
   afterEach(() => { clearAll(); setUrl(''); });
 
@@ -60,7 +60,7 @@ describe('IdentityManager — consent-gated persistence (FSR-107)', () => {
     expect(storage.getString('dl_anonymous_id')).toBe(id.getAnonymousId());
   });
 
-  test('TR-15: enablePersistence() flushes a memory-only id to cookie + localStorage on grant', () => {
+  test('enablePersistence() flushes a memory-only id to cookie + localStorage on grant', () => {
     const id = new IdentityManager({ persistNewId: false });
     const anon = id.getAnonymousId();
     expect(storage.getString('dl_anonymous_id')).toBeNull(); // declined at init → memory only
@@ -69,7 +69,7 @@ describe('IdentityManager — consent-gated persistence (FSR-107)', () => {
     expect(cookies.get('__dl_visitor_id')).toBe(anon);
   });
 
-  test('TR-15: enablePersistence() is a no-op when already persisting (does not rotate the id)', () => {
+  test('enablePersistence() is a no-op when already persisting (does not rotate the id)', () => {
     const id = new IdentityManager(); // persistNewId default true
     const anon = id.getAnonymousId();
     id.enablePersistence();

@@ -1,5 +1,5 @@
 /**
- * FX-126: keep a DATALYR-signed Klaviyo link token (dlk1 / dlk2 shape only) for
+ * Keep a DATALYR-signed Klaviyo link token (dlk1 / dlk2 shape only) for
  * the browser session and attach it to each later view_item / add_to_cart /
  * checkout_started, so ingest can verify it on the event the Klaviyo sender
  * judges. Remote switch `klaviyoSessionToken` (container config), off by
@@ -43,7 +43,7 @@ async function flush(turns = 12): Promise<void> {
   for (let i = 0; i < turns; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-describe('Klaviyo session token (FX-126, remote switch klaviyoSessionToken)', () => {
+describe('Klaviyo session token (remote switch klaviyoSessionToken)', () => {
   beforeAll(async () => { await dataEncryption.initialize('ws-test', 'anon_device_test'); });
   beforeEach(() => { try { localStorage.clear(); } catch { /* memory */ } setPage(''); });
   afterEach(async () => { await flush(); try { localStorage.clear(); } catch { /* memory */ } });
@@ -122,7 +122,7 @@ describe('Klaviyo session token (FX-126, remote switch klaviyoSessionToken)', ()
     expect(storage.keys().some((k) => k.includes('klaviyo_session_token'))).toBe(false);
   });
 
-  test('verify N3: a token never used in its session is not carried into a later session', async () => {
+  test('verify a token never used in its session is not carried into a later session', async () => {
     const first = await landed(`?dl_kprofile_id=${DLK1}`, { enabled: true });
     first.bindKlaviyoSessionToken('s1'); // init binds it to the landing session
     await flush();
@@ -133,7 +133,7 @@ describe('Klaviyo session token (FX-126, remote switch klaviyoSessionToken)', ()
     expect(storage.keys().some((k) => k.includes('klaviyo_session_token'))).toBe(false);
   });
 
-  test('verify N3: reset() drops the stored token', async () => {
+  test('verify reset() drops the stored token', async () => {
     const attr = await landed(`?dl_kprofile_id=${DLK1}`, { enabled: true });
     attr.bindKlaviyoSessionToken('s1');
     expect(attr.klaviyoSessionTokenFor('view_item', 's1')).toBe(DLK1);

@@ -1,8 +1,8 @@
-// §2.10 provisional (pre-login) ids, and auto-identify never running the
+// Provisional (pre-login) ids, and auto-identify never running the
 // account-switch reset on an identified page.
 //
 // The server converts a provisional user id into the first real account on the
-// same visitor id (datalyr-v2 docs/identity-resolution/provisional-conversion.md).
+// same visitor id.
 // That only works if the SDK keeps the visitor id when the real id follows, and
 // marks the guest id on the wire (`event_data.$provisional_user_id`).
 export {};

@@ -12,7 +12,7 @@ import { FingerprintCollector } from './fingerprint';
 import { storage, CookieStorage } from './storage';
 import { ContainerManager } from './container';
 import { claimLandingPageView } from './destination-pixels';
-import { dataEncryption } from './encryption'; // SEC-03 Fix
+import { dataEncryption } from './encryption';
 import { AutoIdentifyManager } from './auto-identify';
 import { StripeSessionWatcher } from './stripe-session';
 import { applyRemoteConfig, type SdkRemoteConfig } from './config';
@@ -77,7 +77,7 @@ export * from './types';
  */
 const IDENTIFY_FINGERPRINT_KEY = 'dl_identify_fingerprint';
 
-// Signals the ingest worker consumes and then drops (never stored as an event).
+// Signals ingest consumes and then drops (never stored as an event).
 // They must not take once-per-page payload extras (the Klaviyo profile binding)
 // or count as session activity: whatever rides on them is lost.
 const INTERNAL_SIGNAL_EVENTS = new Set(['$shopify_cart']);
@@ -136,18 +136,18 @@ class Datalyr {
   // Consent preferences (setConsent). null = not set → no consent-based restriction.
   private consent: ConsentConfig | null = null;
   private initialized = false;
-  // Getters called before init() warn once, then return an empty value (W13).
+  // Getters called before init() warn once, then return an empty value.
   private warnedGetterBeforeInit = false;
   private errors: ErrorInfo[] = [];
   private MAX_ERRORS = 50;
-  // Store original history methods for cleanup (Issue #15)
+  // Store original history methods for cleanup
   private originalPushState?: typeof history.pushState;
   private originalReplaceState?: typeof history.replaceState;
   private popstateHandler?: EventListener;
   private hashchangeHandler?: EventListener;
   private unloadHandler?: () => void;          // pagehide (removed in destroy)
   private visibilityHandler?: () => void;      // visibilitychange (removed in destroy)
-  private shopifyConsentHandler?: EventListener; // Shopify visitorConsentCollected (9.A.1; removed in destroy)
+  private shopifyConsentHandler?: EventListener; // Shopify visitorConsentCollected (removed in destroy)
   private shopifyConsentUnresolvable = false; // loadFeatures failed or never yielded customerPrivacy → stop fail-closing
   private outboundDisposer?: () => void;        // tears down the CC outbound-link observer/listener
   private restampStripeLinks?: () => void;      // re-runs the link stamping after the visitor changed
@@ -222,7 +222,7 @@ class Datalyr {
   private sendLog: SendLog | null = null;
 
   constructor() {
-    // Opt-out check moved to init() after cookies configured (Issue #14)
+    // Opt-out check moved to init() after cookies configured
   }
 
   /**
@@ -309,7 +309,7 @@ class Datalyr {
     // Migrate legacy storage keys (fixes double-prefix issue)
     storage.migrateFromLegacyPrefix(this.config.debug);
 
-    // Check opt-out AFTER cookies configured (Issue #14)
+    // Check opt-out AFTER cookies configured
     this.optedOut = this.cookies.get('__dl_opt_out') === 'true';
 
     // Early-call queue: consent the page queued before this script loaded is
@@ -344,7 +344,7 @@ class Datalyr {
     this.session.onSessionChange((sessionId) => {
       this.replay?.sessionChanged(sessionId);
       if (this.initialized) this.syncReplay();
-      // FX-126 verify N3: a signed Klaviyo token never crosses into a new session.
+      // A signed Klaviyo token never crosses into a new session.
       this.attribution?.bindKlaviyoSessionToken(sessionId);
     });
     // extra_link_signals remembered from a recent config (fast-pageview.ts store, 12 h),
@@ -408,7 +408,7 @@ class Datalyr {
     // Setup page unload handler
     this.setupUnloadHandler();
 
-    // Shopify Customer Privacy (9.A.1): react to the native consent banner's
+    // Shopify Customer Privacy: react to the native consent banner's
     // decision mid-session (grant AND revoke), not just at the next page load.
     this.setupShopifyConsentListener();
     // The merchant may have chosen not to wait for Shopify consent; that choice
@@ -422,7 +422,7 @@ class Datalyr {
           plugin.initialize(this);
           this.log(`Plugin initialized: ${plugin.name}`);
         } catch (error) {
-          // Issue #16: Always warn about plugin failures, even when debug is false
+          // Always warn about plugin failures, even when debug is false
           console.warn(`[Datalyr] Plugin '${plugin.name}' failed to initialize:`, error);
           this.trackError(error as Error, { plugin: plugin.name });
         }
@@ -517,7 +517,7 @@ class Datalyr {
         // touch until the first event). getAttributionData() warms queryParamsCache (freezing
         // the landing params) AND persists first/last touch immediately. Wrapped so a failure
         // never blocks init.
-        // CONSENT (Track-3 review P1): gate the eager capture behind shouldTrack(). This call
+        // CONSENT: gate the eager capture behind shouldTrack(). This call
         // synthesizes _fbp/_fbc and persists first/last touch — which must NOT happen at page
         // load for an opted-out / DNT / GPC visitor (shouldTrack()=false), or it undoes the
         // id-less-at-init privacy invariant. For a TRACKED visitor with marketing declined,
@@ -525,7 +525,7 @@ class Datalyr {
         // early-capture benefit is preserved for consenting/default visitors.
         this.captureLandingAttribution();
 
-        // SEC-03: encryption is for PII-AT-REST only — it must NOT gate event delivery,
+        // Encryption is for PII-AT-REST only — it must NOT gate event delivery,
         // pageviews, or pixels. On a non-secure context (http://) or an old browser,
         // crypto.subtle is absent and initialize() throws; isolate it so the rest of init
         // (SPA tracking, container/pixels, initial pageview) still runs. (http:// fix)
@@ -536,7 +536,7 @@ class Datalyr {
           // stored traits must not replace the ones it just set.
           const traitGeneration = this.identity.getIdentityGeneration();
           await dataEncryption.initialize(this.config.workspaceId, deviceId);
-          // D01: the traits read is async and reset() is not. A logout landing
+          // The traits read is async and reset() is not. A logout landing
           // during this await used to be undone by the assignment below, so the
           // logged-out user's traits (name, email, plan) kept riding the next —
           // anonymous — visitor's events. Same generation stamp as the user-id
@@ -595,7 +595,7 @@ class Datalyr {
           // Purchase with the SAME deterministic event_id the CC webhook stamps
           // server-side, so Meta dedupes the browser event against the server-side
           // CAPI event (dedup = event_name + event_id). Pixel-only — the CC Export
-          // Profile webhook owns the server event + CAPI postback. No-op anywhere
+          // Profile webhook owns the server event and the conversion API copy. No-op anywhere
           // except a post-purchase page (keyed on CC's sessionStorage orderData).
           // Must run AFTER container.init() so fbq is loaded + init'd.
           if (this.config.platform === 'checkoutchamp') {
@@ -605,7 +605,7 @@ class Datalyr {
 
         // Fold the remote /container-scripts config UNDER explicit init()
         // overrides (precedence: defaults <- remote <- explicit). No-op if the
-        // container is disabled or the worker didn't send `config`. This is what
+        // container is disabled or the server didn't send `config`. This is what
         // makes the dashboard toggles take effect with no snippet edits.
         applyRemoteConfig(this.config, this.container?.getRemoteConfig(), this.explicitConfigKeys);
         this.syncKlaviyoSessionToken(this.container?.getRemoteConfig());
@@ -620,7 +620,7 @@ class Datalyr {
         // - platform === 'checkoutchamp' (CC funnel pages) OR
         // - checkoutChampDomains set (Shopify storefronts feeding a CC funnel)
         // turn autoIdentify on unless the caller explicitly set it to false.
-        // The 95% claim relies on email capture on BOTH ends of the bridge.
+        // Matching relies on email capture on BOTH ends of the bridge.
         const ccBridgeActive = this.config.platform === 'checkoutchamp'
           || (Array.isArray(this.config.checkoutChampDomains) && this.config.checkoutChampDomains.length > 0);
         if (ccBridgeActive && this.config.autoIdentify === undefined) {
@@ -632,8 +632,8 @@ class Datalyr {
 
         // Stamp attribution signals into the Shopify cart (OPT-IN, default off).
         // Lets server-side order webhooks recover the browser visitor + Meta click
-        // signals (the postback webhook reads these as note_attributes). Inert unless
-        // enabled; best-effort and never blocks init. 9.A.1: the stamped visitor_id +
+        // signals (the order webhook reads these as note_attributes). Inert unless
+        // enabled; best-effort and never blocks init. The stamped visitor_id +
         // fbc/fbp/fbclid are marketing signals, so a declined Shopify marketing
         // consent blocks stamping too (null = no signal → unchanged).
         if (this.config.shopifyCartAttributes === true && this.shouldTrack() && this.shopifyMarketingConsent() !== false) {
@@ -646,12 +646,12 @@ class Datalyr {
         // configured CC domains so visitor_id + click signals cross the domain
         // boundary. Inert unless checkoutChampDomains is set.
         if (Array.isArray(this.config.checkoutChampDomains) && this.config.checkoutChampDomains.length > 0 && this.shouldTrack()) {
-          // MED-4: gated on shouldTrack() (like syncShopifyCartAttributes) so an
+          // Gated on shouldTrack() (like syncShopifyCartAttributes) so an
           // opted-out / DNT / GPC visitor's id + click-ids aren't stamped on outbound links.
           this.syncOutboundLinkParams(this.config.checkoutChampDomains);
         }
 
-        // Stripe Payment Link auto-decoration (D1, DEFAULT ON): stamp
+        // Stripe Payment Link auto-decoration (DEFAULT ON): stamp
         // client_reference_id=<visitor_id> (+ prefilled_email when identified) onto
         // buy.stripe.com / custom payment-link domain anchors and Stripe embeds, so a
         // snippet-only merchant's checkout.session.completed webhooks attribute
@@ -662,8 +662,7 @@ class Datalyr {
         // Checkout Session capture (DEFAULT ON). The decorator above cannot help
         // when the merchant's BACKEND creates the session — checkout.stripe.com
         // ignores client_reference_id post-creation — which is how most SaaS
-        // checkouts work, and why payers arrive at our webhook with no visitor
-        // (measured 0.5% and 13.3% visitor coverage on the two Stripe tenants).
+        // checkouts work, and why payers arrive at our webhook with no visitor.
         // The session id still has to reach the browser, so we observe it and
         // let the server join on session.id. Same shouldTrack() gate as the
         // decorator: an opted-out visitor's id is never paired with a checkout.
@@ -747,7 +746,7 @@ class Datalyr {
    * visitor. Once per page; after a withdrawal tore it down it resumes on the
    * next page load, as with optIn().
    * The shouldTrack() gate keeps capture from even setting up its form/API
-   * interceptors for opted-out / DNT / GPC users. 9.A.1: the captured email
+   * interceptors for opted-out / DNT / GPC users. The captured email
    * feeds Meta advanced matching / CAPI, so a declined Shopify marketing
    * consent also blocks setup (incl. the /account.json polling); null = no
    * Shopify signal → unchanged.
@@ -798,14 +797,9 @@ class Datalyr {
       //
       // This used to emit `$auto_identify` and then call identify(),
       // which emits `$identify` — two events ~1ms apart carrying the same
-      // email. Production over 7 days on workspace f6260736 showed a
-      // perfect 379 / 379 / 379 split ($identify / $auto_identify /
-      // visitors): every auto-identification was booked twice.
+      // email, so every auto-identification was booked twice.
       //
-      // Nothing consumed `$auto_identify`: grepped across the whole
-      // platform (app/, lib/, all Cloudflare workers, all Tinybird pipes)
-      // — zero readers, while prod carried 6,197 of them in 30 days.
-      // The only information it added over `$identify` was WHICH detector
+      // Nothing reads `$auto_identify`. The only information it added over `$identify` was WHICH detector
       // found the email, so that is preserved as a trait instead.
       this.identifyAs(email, { email, auto_identify_source: source }, 'auto');
     });
@@ -925,7 +919,7 @@ class Datalyr {
       if (!INTERNAL_SIGNAL_EVENTS.has(eventName)) this.session.updateActivity(eventName);
 
       // Generate the event_id ONCE here so the same value is used for both the
-      // ingested event (→ CAPI dedup key in the postback worker) and the browser
+      // ingested event (→ the dedup key of the server copy) and the browser
       // Meta Pixel co-fire below. Sharing it is what lets Meta dedupe the Pixel
       // event against the server-side CAPI event (dedup = event_id + event_name).
       const eventId = generateUUID();
@@ -1045,7 +1039,7 @@ class Datalyr {
     // automatically merged by createEventPayload via getAttributionData()
     this.track('$app_download_click', clickProperties);
 
-    // AWAIT the flush before navigating away (M5). sendBeacon dispatches synchronously,
+    // AWAIT the flush before navigating away. sendBeacon dispatches synchronously,
     // but on browsers WITHOUT sendBeacon forceFlush falls back to a keepalive fetch —
     // and the synchronous window.location assignment below would tear the page down
     // before that fetch dispatched, losing the click event.
@@ -1077,7 +1071,7 @@ class Datalyr {
       if (lastTouch?.content) referrerParams.set('utm_content', lastTouch.content);
       if (lastTouch?.term) referrerParams.set('utm_term', lastTouch.term);
       if (lastTouch?.utm_id) referrerParams.set('utm_id', lastTouch.utm_id);
-      // The trackable-link tag rides the referrer too — the edge worker's own
+      // The trackable-link tag rides the referrer too — the link server's own
       // server-side appendPlayReferrer packs it, and ingest parses it back out
       // of install_referrer_url. Without it, interstitial-mode Android installs
       // lose the deterministic link tag that a bare 302 would have carried.
@@ -1230,8 +1224,8 @@ class Datalyr {
       const identityLink = this.identity.identify(userId, traits, kind);
       if (identifiedAt) identityLink.identified_at = identifiedAt;
 
-      // SEC-03 Fix: Store user properties encrypted (contains PII)
-      // FIXED (H2): Fail loudly instead of silent fallback to unencrypted
+      // Store user properties encrypted (contains PII)
+      // Fail loudly instead of silent fallback to unencrypted
       this.userProperties = { ...this.userProperties, ...traits };
       this.storeTraits().catch(error => {
         console.error('[Datalyr] Failed to encrypt user traits - NOT storing unencrypted PII:', error);
@@ -1332,7 +1326,7 @@ class Datalyr {
       this.attribution.addTouchpoint(sid, this.attributionAt(at, () => this.attribution.captureAttribution()));
     }
 
-    // 9.A.4: url/search/referrer are redacted (secret/PII query-param values →
+    // url/search/referrer are redacted (secret/PII query-param values →
     // __redacted__) before they ever leave the browser — see redactUrl in utils.
     const pageData: PageProperties = {
       title: at ? at.context.title as string : document.title,
@@ -1467,7 +1461,7 @@ class Datalyr {
     if (typeof crypto !== 'undefined' && crypto.subtle) {
       dataEncryption.initialize(this.config.workspaceId, this.identity.getAnonymousId()).catch(() => undefined);
     }
-    this.attribution.resetKlaviyoSessionToken(); // FX-126 verify N3
+    this.attribution.resetKlaviyoSessionToken();
     this.syncInAppHandoff(); // the URL must not keep the pre-reset visitor id
     // Replay: drop what was recorded for the previous user now; the new recording (new
     // page load id, new visitor id, new session id) starts below, after the session
@@ -1588,7 +1582,7 @@ class Datalyr {
   /**
    * Get the current session ID
    */
-  /** FX-126: the dashboard's klaviyoSessionToken switch (remote only; init() cannot set it).
+  /** The dashboard's klaviyoSessionToken switch (remote only; init() cannot set it).
    * No remote config yet: nothing changes. */
   private syncKlaviyoSessionToken(remote?: SdkRemoteConfig): void {
     if (!remote || typeof remote !== 'object' || !this.attribution) return;
@@ -1655,7 +1649,7 @@ class Datalyr {
     if (!this.shouldTrack()) return; // nothing is stored for a visitor who refused
     const current = this.attribution.captureAttribution();
     const merged = { ...current, ...attribution } as Attribution;
-    // M6: actually make this affect events. Previously it only wrote a session key that
+    // Actually make this affect events. Previously it only wrote a session key that
     // NOTHING in the event path reads, so setAttribution() was a silent no-op. Route it
     // through the AttributionManager so last_touch_* reflects it (and first_touch_* when
     // none is set yet — storeFirstTouch is immutable-unless-expired, so it won't clobber
@@ -1669,7 +1663,7 @@ class Datalyr {
    * Opt out of tracking
    */
   /**
-   * X-1 (consent): stop the Stripe Payment Link + CheckoutChamp outbound-link decorators from
+   * Consent: stop the Stripe Payment Link + CheckoutChamp outbound-link decorators from
    * stamping `client_reference_id`/`prefilled_email` onto <a> hrefs once consent/marketing is
    * withdrawn. Their MutationObservers otherwise keep rewriting links after a CMP or Shopify
    * decline — and the server still reads the stamped `client_reference_id` — so attribution
@@ -1708,12 +1702,12 @@ class Datalyr {
       this.container.cleanupAllIframes();
       this.container = undefined;
     }
-    // X-1: stop stamping Stripe/CC outbound links with the visitor id / email.
+    // Stop stamping Stripe/CC outbound links with the visitor id / email.
     this.disposeMarketingLinkDecorators();
     // Purge PII at rest.
     this.userProperties = {};
     this.traitsCleared += 1;
-    // D02: deleting the keys is not enough on its own — an encrypted hydration
+    // Deleting the keys is not enough on its own — an encrypted hydration
     // started during init() may still be in flight, and it would restore the
     // opted-out visitor's email a tick after we erased it. Bumping the identity
     // generation makes that late read a no-op and drops the in-memory user id.
@@ -1758,7 +1752,7 @@ class Datalyr {
     // merely because opt-out was lifted — otherwise a GPC/DNT visitor's persisted
     // events would start draining again. (Pixels / auto-identify resume on next load.)
     this.gateQueue();
-    // (P3): opt-in → persist the in-memory anon id now (see onShopifyConsentChanged).
+    // opt-in → persist the in-memory anon id now (see onShopifyConsentChanged).
     if (this.shouldTrack()) this.identity.enablePersistence();
     this.session.refreshStoredRecord();
     this.replayHeldCalls();
@@ -1806,7 +1800,7 @@ class Datalyr {
       // resumes on the next page load if consent is re-granted, matching optOut/optIn.)
       this.purgeAfterAnalyticsWithdrawal();
     } else if (allowed) {
-      // (P3): grant → persist the in-memory anon id now (see onShopifyConsentChanged).
+      // Grant → persist the in-memory anon id now (see onShopifyConsentChanged).
       this.identity.enablePersistence();
     }
     this.session.refreshStoredRecord(); // the record's visitor id follows the decision
@@ -1821,7 +1815,7 @@ class Datalyr {
       this.container.cleanupAllIframes();
       this.container = undefined;
     }
-    // X-1: on marketing/sale withdrawal, stop the Stripe/CC decorators from stamping the
+    // On marketing/sale withdrawal, stop the Stripe/CC decorators from stamping the
     // visitor id / email onto outbound links (the observers otherwise keep rewriting hrefs
     // after withdrawal, and the server still reads the stamped client_reference_id).
     if (!this.consentAllowsMarketing()) {
@@ -1846,7 +1840,7 @@ class Datalyr {
     this.autoIdentifyStopped = true;
     this.userProperties = {};
     this.traitsCleared += 1;
-    // D02: see optOut() — the in-flight encrypted hydration has to be
+    // See optOut() — the in-flight encrypted hydration has to be
     // invalidated too, or it restores the user we just purged.
     this.identity.invalidateIdentity();
     storage.remove('dl_user_traits');
@@ -2038,7 +2032,7 @@ class Datalyr {
 
   /**
    * Report which Shopify cart belongs to this visitor, so the order webhook can
-   * find the visitor by `order.cart_token` (the ingest worker stores the pairing
+   * find the visitor by `order.cart_token` (ingest stores the pairing
    * and drops the event; it is never stored as an event or counted as usage).
    *
    * Why this and not only the cart attributes above: a theme that sets cart
@@ -2132,7 +2126,7 @@ class Datalyr {
    * ASSUMPTION TO VERIFY ON A REAL CC TEST ORDER: that sessionStorage
    * orderData.orderId === the [orderId] CC sends to the postback. If a merchant's
    * CC plan exposes a different id client-side, the two event_ids won't match and
-   * Meta will show duplicates — caught by the test order in the setup checklist.
+   * Meta will show duplicates; a test order shows it.
    *
    * v1 scope: the primary order only. Per-upsell Pixel dedup (each upsell is its
    * own order_id + parent_order_id server-side) needs the upsell sessionStorage
@@ -2215,7 +2209,7 @@ class Datalyr {
   }
 
   /**
-   * Stripe Payment Link auto-decoration (D1). Structurally mirrors
+   * Stripe Payment Link auto-decoration. Structurally mirrors
    * syncOutboundLinkParams: stampAll on init, debounced MutationObserver for
    * SPA-rendered anchors, capture-phase click re-stamp + queue flush, disposer
    * wired into destroy()/pagehide.
@@ -2609,7 +2603,7 @@ class Datalyr {
         klaviyo: klaviyoProfileId,
       };
     }
-    // FX-126 (remote switch klaviyoSessionToken, off by default): a signed link
+    // Remote switch klaviyoSessionToken, off by default: a signed link
     // token kept for this session rides on each later view_item / add_to_cart /
     // checkout_started; ingest verifies it on every event. Off: null, nothing added.
     const klaviyoSessionToken = klaviyoProfileId || INTERNAL_SIGNAL_EVENTS.has(eventName)
@@ -2645,7 +2639,7 @@ class Datalyr {
       });
     }
 
-    // Add browser context (caller wins on collisions). 9.A.4: url/referrer are
+    // Add browser context (caller wins on collisions). url/referrer are
     // redacted — secret/PII query-param values must not ship on events.
     assignMissing(eventData, {
       url: this.pageUrls(at).url,
@@ -2696,7 +2690,7 @@ class Datalyr {
       resolution_confidence: 1.0,
 
       // SDK metadata. The placeholder is replaced with package.json "version" at build
-      // time (rollup.config.js injectSdkVersion — 9.A.3), so the literal can never
+      // time (rollup.config.js injectSdkVersion), so the literal can never
       // drift from the package again (it sat at 1.7.4 across the 1.7.5 release). The
       // build guard (scripts/check-bundle.js, run by build:check) still verifies the
       // deployable bundles carry the package.json version.
@@ -2713,7 +2707,7 @@ class Datalyr {
 
   /**
    * Consent travels with the event so downstream profile enrichment and ad
-   * postbacks enforce the decision that applied at occurrence time. The SDK
+   * conversions enforce the decision that applied at occurrence time. The SDK
    * snapshot is authoritative over caller properties.
    */
   private stampConsent(eventData: Record<string, any>): void {
@@ -2858,7 +2852,7 @@ class Datalyr {
       return false;
     }
 
-    // Shopify Customer Privacy (9.A.1 — LEGAL): on a Shopify storefront, a shopper who
+    // Shopify Customer Privacy (LEGAL): on a Shopify storefront, a shopper who
     // declined the native consent banner must not be tracked, even when the merchant
     // never wired setConsent(). null = API absent (non-Plus store not using it, or
     // script loaded off-Shopify) → fall through. A detected Shopify storefront
@@ -2892,11 +2886,11 @@ class Datalyr {
    * pixels (which share data). No consent set = allowed (default).
    */
   private consentAllowsMarketing(includeDetected = true): boolean {
-    // Shopify Customer Privacy (9.A.1): a declined native banner blocks marketing use
+    // Shopify Customer Privacy: a declined native banner blocks marketing use
     // (pixel loads, click-id/email forwarding) even with no setConsent() call.
     // null = no signal → defer to the setConsent-based policy below, unchanged.
     // Deliberately follows Shopify's marketingAllowed() only, NOT
-    // saleOfDataAllowed(): a product decision by the owner (2026-09-22) — data
+    // saleOfDataAllowed(): a product decision — data
     // keeps flowing to the merchant's own ad pixels when a visitor opts out of
     // the sale of data. Do not add a saleOfDataAllowed() gate without that
     // decision changing. (An explicit setConsent({ sale: false }) still blocks.)
@@ -3190,7 +3184,7 @@ class Datalyr {
   }
 
   /**
-   * Shopify Customer Privacy API handle (9.A.1), or null when it doesn't apply.
+   * Shopify Customer Privacy API handle, or null when it doesn't apply.
    *
    * X-2 (LEGAL): gated on RUNTIME detection of `window.Shopify.customerPrivacy`, NOT on
    * `config.platform === 'shopify'`. A Shopify merchant who installs via a plain <script>
@@ -3319,7 +3313,7 @@ class Datalyr {
    * Best effort, for the window before the Customer Privacy API loads: did the
    * visitor decline `purpose` on an earlier page? Shopify no longer exposes its
    * consent cookie to scripts; it sends the state as the `_cmp` Server-Timing
-   * entry of the page. Observed on a live store: "3.AMPS_USCA_…"
+   * entry of the page. Examples: "3.AMPS_USCA_…"
    * with no answer, "3amps._USCA_…" after declining everything. Explicit
    * answers precede the '.', a lowercase letter is a decline. Undocumented, so
    * only a clear decline counts; anything unreadable is "no signal".
@@ -3419,7 +3413,7 @@ class Datalyr {
   }
 
   /**
-   * Listen for Shopify's `visitorConsentCollected` document event (9.A.1) so a
+   * Listen for Shopify's `visitorConsentCollected` document event so a
    * consent decision made mid-session takes effect without a reload. Revocation is
    * enforced immediately, mirroring setConsent(): queue gated + purged, pixels torn
    * down, auto-identify (email capture + /account.json polling) destroyed. On grant
@@ -3478,7 +3472,7 @@ class Datalyr {
 
   private onShopifyConsentChanged(): void {
     const allowed = this.gateQueue();
-    // (P3): a mid-session grant must persist the in-memory anon id NOW — otherwise a
+    // A mid-session grant must persist the in-memory anon id NOW — otherwise a
     // visitor declined at init keeps a memory-only id and this session's events land under a
     // visitor_id that vanishes on the next page load. Idempotent.
     if (allowed) this.identity.enablePersistence();
@@ -3529,7 +3523,7 @@ class Datalyr {
       this.container.cleanupAllIframes();
       this.container = undefined;
     }
-    // X-1: marketing withdrawn (Shopify decline) → stop stamping Stripe/CC outbound links.
+    // Marketing withdrawn (Shopify decline) → stop stamping Stripe/CC outbound links.
     if (!this.consentAllowsMarketing()) {
       this.disposeMarketingLinkDecorators();
       if (!this.heldForAnswer('marketing')) this.attribution?.forgetSeenTwclid();
@@ -3678,8 +3672,8 @@ class Datalyr {
 
   /**
    * Setup SPA tracking
-   * Fixed Issue #15: Store original methods for cleanup
-   * Fixed CRITICAL-03: Clear attribution cache on navigation to prevent stale data
+   * Store original methods for cleanup
+   * Clear attribution cache on navigation to prevent stale data
    */
   private setupSPATracking(): void {
     // Store original methods for cleanup
@@ -3688,7 +3682,7 @@ class Datalyr {
     const self = this;
 
     // Seed with the current URL so a router's replaceState-on-mount (same URL) doesn't
-    // fire a duplicate pageview on top of the initial page() call. (M2/M3)
+    // fire a duplicate pageview on top of the initial page() call.
     this.lastSpaPath = window.location.pathname + window.location.search + window.location.hash;
 
     // Override pushState
@@ -3713,7 +3707,7 @@ class Datalyr {
   }
 
   /**
-   * Handle an SPA virtual navigation. Dedups consecutive same-URL fires (M2/M3): many
+   * Handle an SPA virtual navigation. Dedups consecutive same-URL fires: many
    * routers call history.replaceState on mount/hydration, which previously fired a
    * SECOND `pageview` on top of the initial `page()`. Only fires when the full URL
    * (path+search+hash) actually changed.
@@ -3743,7 +3737,7 @@ class Datalyr {
    */
   private setupUnloadHandler(): void {
     // Store refs so destroy() can remove these — otherwise a destroy()+re-init() cycle
-    // leaks listeners that keep firing forceFlush() on the OLD (destroyed) queue. (H2)
+    // leaks listeners that keep firing forceFlush() on the OLD (destroyed) queue.
     // pagehide is TERMINAL (beacon the live queue, keep the persisted copy); a
     // visibilitychange:hidden is just a tab switch / background, so use the
     // non-terminal path (response-checked fetch drain that never erases the backlog).
@@ -3810,7 +3804,7 @@ class Datalyr {
       stack: error.stack,
       context,
       timestamp: new Date().toISOString(),
-      url: redactUrl(window.location.href) // 9.A.4: no secret query values in error logs
+      url: redactUrl(window.location.href) // no secret query values in error logs
     };
 
     this.errors.push(errorInfo);
@@ -3895,7 +3889,7 @@ class Datalyr {
       clearTimeout(this.shopifyCartTagCheckTimer);
       this.shopifyCartTagCheckTimer = null;
     }
-    // Restore original history methods (Issue #15)
+    // Restore original history methods
     if (this.originalPushState) {
       history.pushState = this.originalPushState;
     }
@@ -3923,14 +3917,14 @@ class Datalyr {
       }
     }
 
-    // Remove event listeners (Issue #15)
+    // Remove event listeners
     if (this.popstateHandler) {
       window.removeEventListener('popstate', this.popstateHandler);
     }
     if (this.hashchangeHandler) {
       window.removeEventListener('hashchange', this.hashchangeHandler);
     }
-    // H2: also remove the unload/visibility listeners and tear down the CC outbound-link
+    // Also remove the unload/visibility listeners and tear down the CC outbound-link
     // observer/listener — these were leaking across destroy()+re-init(), keeping the OLD
     // queue alive and firing on every navigation.
     if (this.unloadHandler) {
@@ -3978,10 +3972,10 @@ class Datalyr {
       this.autoIdentify.destroy();
     }
 
-    // SEC-03 Fix: Clean up encryption keys
+    // Clean up encryption keys
     dataEncryption.destroy();
 
-    // H3: reset init state so a subsequent init() fully re-runs. Without nulling the
+    // Reset init state so a subsequent init() fully re-runs. Without nulling the
     // initializationPromise, initializeAsync() early-returns the stale (resolved)
     // promise and the SDK comes back half-initialized (no container/pixels/SPA/pageview).
     this.initializationPromise = null;

@@ -9,10 +9,8 @@
  * creates a Session and the browser is sent to checkout.stripe.com/c/pay/cs_...
  * The payment then reaches our webhook with no visitor at all.
  *
- * Measured 2026-07-25, 30d: of payers arriving via Stripe webhooks, 0.5% (one
- * tenant, 128/28,187) and 13.3% (another, 13/98) had ANY web pageview on the
- * same visitor. Not a misconfiguration — no tenant is wired, because being
- * wired currently requires the merchant to hand-write client_reference_id.
+ * That is not a misconfiguration: without this, the merchant has to hand-write
+ * client_reference_id.
  *
  * WHAT THIS DOES
  * The session id must reach the browser for the redirect to happen at all, so

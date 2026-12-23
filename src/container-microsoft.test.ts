@@ -4,7 +4,7 @@
  * new UET({ ti }) + pageLoad), only with marketing consent and without DNT /
  * GPC / a US opt-out, never next to another UET install, and every
  * push('event') carries the eventId and eventName the Conversions API sender
- * (datalyr/datalyr infra/cloudflare/postback/platforms/microsoft.js) sends.
+ * sends.
  */
 import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
@@ -15,7 +15,7 @@ import { MICROSOFT_UET_SCRIPT, microsoftEventParameters, microsoftTagOnPage } fr
 
 const PARITY_BYTES = readFileSync(`${__dirname}/pixels/__fixtures__/microsoft-event-id-parity.json`);
 const PARITY = JSON.parse(PARITY_BYTES.toString('utf8'));
-/** The same constant sits in datalyr/datalyr infra/cloudflare/postback/tests/microsoft.test.js. */
+/** The server's test pins the same value. */
 const PARITY_SHA256 = '26917facc0d0c9cf952cd72593d495c41380b8aa7ed11f227f1938622ede16b8';
 const TAG: string = PARITY.tag_id;
 
@@ -87,7 +87,7 @@ describe('Microsoft UET tag', () => {
     resetPage();
   });
 
-  test('parity fixture: byte-identical to the datalyr/datalyr copy (sha256 pinned on both sides)', () => {
+  test('parity fixture: byte-identical to the server copy (sha256 pinned on both sides)', () => {
     expect(createHash('sha256').update(PARITY_BYTES).digest('hex')).toBe(PARITY_SHA256);
   });
 

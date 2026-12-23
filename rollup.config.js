@@ -14,7 +14,7 @@ const banner = `/**
  * Released under the ${pkg.license} License
  */`;
 
-// 9.A.3: inject the sdk_version literal from package.json at build time. The
+// Inject the sdk_version literal from package.json at build time. The
 // constant used to be hand-maintained in src/index.ts and drifted (payloads said
 // 1.7.4 while the package was 1.7.5) — with the placeholder replaced here it can
 // never drift again. Runs BEFORE typescript so the emitted JS (and its sourcemap)

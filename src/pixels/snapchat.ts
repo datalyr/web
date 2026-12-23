@@ -1,5 +1,5 @@
 /**
- * Snap Pixel, part of dl.pixels.<v>.js (never in dl.js). V1.1 P18 (W5).
+ * Snap Pixel, part of dl.pixels.<v>.js (never in dl.js).
  *
  * Loaded as Snap's base code does: a queueing `snaptr` stub (handleRequest /
  * queue), sc-static.net/scevent.min.js, then snaptr('init', <pixel id>).
@@ -13,13 +13,11 @@
  * Snap's terms (its _scid cookie, the page URL). It is loaded only with
  * marketing consent (Shopify Customer Privacy included, never before it
  * resolves), without a DNT / GPC / US opt-out signal, and only for a workspace
- * whose active snapchat connection and the Snap Pixel gate
- * (SNAPCHAT_BROWSER_PIXEL_ENABLED, ingest/snapchat-pixel.js) let ingest send
+ * whose active snapchat connection and the Snap Pixel gate let ingest send
  * `pixels.snapchat`.
  *
- * DEDUP (Snap's Deduplication page; KEEP IN SYNC with ingest's
- * infra/cloudflare/ingest/snapchat-pixel.js and the postback Snapchat sender,
- * infra/cloudflare/postback/platforms/snapchat.js):
+ * DEDUP (Snap's Deduplication page; KEEP IN SYNC with ingest and
+ * the server's Snapchat sender):
  * - client_dedup_id = the DATALYR event_id the SDK generated (the ingested
  *   copy's event_id), which the sender sends as its top-level event_id. Snap
  *   compares the two byte for byte (same pixel id, same event_name, 48 h). No
@@ -36,8 +34,7 @@
  * - No personal data from the browser (no user_email / user_phone_number).
  * - Never next to another Snap Pixel install (theme code, GTM, a Shopify app),
  *   checked before loading and again before every send.
- * The shared cases: snapchat-parity.json (verbatim copy of the worker's
- * postback/tests/__fixtures__/snapchat-pixel-parity.json).
+ * The shared cases: snapchat-parity.json (verbatim copy of the server's).
  *
  * DELIVERED. Snap's script attaches `handleRequest` to the stub when it runs;
  * until then calls wait in `snaptr.queue` (sent if the script arrives; blocked,

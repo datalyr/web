@@ -1,13 +1,11 @@
-// WEB-22 — a PII user id must never be written to localStorage in the clear.
+// A PII user id must never be written to localStorage in the clear.
 //
 // The auto-identify path calls identify(email, { email }), so the raw address
 // became the user_id and `dl_user_id` held it unencrypted — while the very same
 // address was carefully encrypted into `dl_auto_identified_email` a few lines
-// away. Measured 2026-07-25: on every workspace using auto-identify, 100% of
-// events carrying a user_id had an email in that column (20,502 / 20,502 on
-// f6260736 over 7 days).
+// away.
 //
-// Per the 2026-07-25 decision, `user_id` ON THE WIRE is unchanged — the email
+// `user_id` ON THE WIRE is unchanged — the email
 // still identifies the user server-side, so there is no identity discontinuity.
 // Only the at-rest copy changes.
 
@@ -56,7 +54,7 @@ function rawLocalStorage(): string {
     .join('\n');
 }
 
-describe('WEB-22 — PII user ids are not persisted in plaintext', () => {
+describe('PII user ids are not persisted in plaintext', () => {
   beforeEach(async () => {
     localStorage.clear();
     await dataEncryption.initialize('ws-test', 'anon_device_test');
@@ -172,7 +170,7 @@ describe('WEB-22 — PII user ids are not persisted in plaintext', () => {
   });
 });
 
-describe('WEB-26 — defects found by the adversarial review', () => {
+describe('edge cases', () => {
   beforeEach(async () => {
     localStorage.clear();
     await dataEncryption.initialize('ws-test', 'anon_device_test');

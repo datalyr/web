@@ -1,6 +1,5 @@
 /**
  * Microsoft Advertising UET tag, part of dl.pixels.<v>.js (never in dl.js).
- * V1.1 P18 (scope row W3).
  *
  * Loaded exactly as Microsoft's base code does: a `uetq` queue, bat.bing.com/bat.js,
  * and on load `uetq = new UET({ ti: <tag id>, q: uetq })` + push('pageLoad'),
@@ -11,13 +10,12 @@
  * Microsoft's terms (page loads, its _uetsid / _uetvid cookies, the page URL).
  * It is loaded only with marketing consent, without a DNT / GPC / US opt-out
  * signal, and only for a workspace whose active microsoft-ads connection and
- * the Microsoft destination gate let ingest send `pixels.microsoft` (OFF).
+ * the Microsoft destination gate let ingest send `pixels.microsoft`.
  * Ingest also withholds it while any Microsoft rule carries its own field
  * filter (the tag would collect page URLs the server strips).
  *
- * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with the postback sender,
- * infra/cloudflare/postback/platforms/microsoft.js and lib/microsoft-uet.js
- * in datalyr/datalyr): Microsoft counts a conversion once when the tag and
+ * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with the server's
+ * sender): Microsoft counts a conversion once when the tag and
  * the Conversions API send the same tag id, eventId and eventName.
  * - Only events with an active website Microsoft rule, under that rule's event
  *   action (ingest's `events`, built by the server's own microsoftEventName).

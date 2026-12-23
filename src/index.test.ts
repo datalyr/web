@@ -108,11 +108,11 @@ describe('Datalyr instance factory and global singleton', () => {
   });
 });
 
-// D02 — both privacy purges must invalidate the identity, not only delete the keys
+// Both privacy purges must invalidate the identity, not only delete the keys
 // at rest: an encrypted hydration started by init() is still in flight when the
 // visitor opts out, and without the generation bump it restores their email a tick
 // after the purge (and re-persists it on the next page load).
-describe('D02 — optOut() / setConsent() invalidate the in-flight identity', () => {
+describe('optOut() / setConsent() invalidate the in-flight identity', () => {
   const baseConfig = {
     enableContainer: false,
     enableFingerprinting: false,

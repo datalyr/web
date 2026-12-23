@@ -3,7 +3,7 @@
  * Customer Privacy API like every Container pixel (nothing before consent
  * resolves, nothing on a marketing decline). Page views never go through it;
  * a mapped event reaches it with dedupe_id = the event_id of the ingested copy,
- * the id the postback worker's AppLovin sender uses for every non-purchase event.
+ * the id the server's AppLovin sender uses for every non-purchase event.
  */
 import { createPixelsModule } from './pixels';
 

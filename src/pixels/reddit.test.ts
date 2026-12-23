@@ -1,8 +1,7 @@
 /**
- * Reddit Pixel module (p18 W2). The parity block reads
- * src/pixels/__fixtures__/reddit-parity-cases.json, byte-identical to
- * datalyr/datalyr infra/cloudflare/tests/fixtures/reddit-parity/cases.json
- * (postback/tests/reddit.test.js pins the same sha256), so a change on one
+ * Reddit Pixel module. The parity block reads
+ * src/pixels/__fixtures__/reddit-parity-cases.json, byte-identical to the
+ * server's copy (its test pins the same sha256), so a change on one
  * side fails both.
  */
 import { createHash } from 'crypto';
@@ -35,7 +34,7 @@ function reset(): void {
 }
 
 describe('Reddit Pixel: parity with the server sender (shared cases file)', () => {
-  test('the pinned copy (same sha256 in datalyr/datalyr)', () => {
+  test('the pinned copy (same sha256 on the server)', () => {
     expect(createHash('sha256').update(readFileSync(PARITY_FILE)).digest('hex')).toBe(PARITY_SHA256);
   });
   test.each(PARITY.conversion_ids.map((c: any) => [c.name, c]) as Array<[string, any]>)('conversionId: %s', (_name: string, c: any) => {

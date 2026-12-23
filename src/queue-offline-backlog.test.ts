@@ -1,7 +1,7 @@
-// 1.9.15 (FX-083 piece 1): the offline backlog keeps unsent events when the page cannot
-// reach DATALYR. services-b-127 (tabs overwrite each other, a refused save is ignored,
-// bfcache restores an empty queue, the cap drops purchases), services-b-135 (no send
-// timeout), services-b-125 (413 drops a batch), plus `dropped_since_last`.
+// 1.9.15: the offline backlog keeps unsent events when the page cannot
+// reach DATALYR. Tabs overwrite each other, a refused save is ignored,
+// bfcache restores an empty queue, the cap drops purchases, no send
+// timeout, 413 drops a batch, plus `dropped_since_last`.
 
 export {};
 
@@ -62,7 +62,7 @@ function stored(): IngestEventPayload[] {
   return raw ? JSON.parse(raw) : [];
 }
 
-describe('FX-083 offline backlog (web SDK 1.9.15)', () => {
+describe('offline backlog (web SDK 1.9.15)', () => {
   beforeEach(() => {
     localStorage.clear();
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);

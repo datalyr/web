@@ -1,8 +1,6 @@
 /**
- * The dedup-id contract the browser pixels share with the postback senders.
- * These cases are copied VERBATIM from the worker's tests (feat/adp-p1-worker,
- * infra/cloudflare/postback/tests/applovin.test.js "dedupe_id contract" and
- * x.test.js "conversion_id: purchase = order id as recorded"), so a change on
+ * The dedup-id contract the browser pixels share with the server's senders.
+ * These cases are copied VERBATIM from the server's tests, so a change on
  * either side fails both. KEEP THE TWO TABLES IDENTICAL.
  */
 import { appLovinDedupeId } from './pixels/applovin';

@@ -1,11 +1,10 @@
 /**
- * The server's value and currency, mirrored exactly (postback core/utils.js +
- * main.js). KEEP IN SYNC. Moved unchanged from ./pixels/applovin.ts (which
+ * The server's value and currency, mirrored exactly. KEEP IN SYNC. Moved unchanged from ./pixels/applovin.ts (which
  * re-exports them) so the Container's Google conversion call can use them
  * without loading the destination pixel module.
  */
 
-/** core/utils.js VALUE_FALLBACK_PATHS: where resolveConversionValue looks for a value. */
+/** Where the server looks for a value, in order. */
 export const VALUE_FALLBACK_PATHS = [
   'value', 'revenue', 'total', 'amount',
   'properties.value', 'properties.revenue', 'properties.total', 'properties.amount',

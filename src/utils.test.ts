@@ -1,18 +1,18 @@
 /**
- * Unit tests for utils: the eTLD+1 helper (FSR-47), sanitizeEventData (FSR-57)
- * and redactUrl (9.A.4).
+ * Unit tests for utils: the eTLD+1 helper, sanitizeEventData
+ * and redactUrl.
  */
 
 import { getRegistrableDomain, sanitizeEventData, redactUrl, redactPath } from './utils';
 
-describe('getRegistrableDomain (FSR-47)', () => {
+describe('getRegistrableDomain', () => {
   test('plain .com host → eTLD+1', () => {
     expect(getRegistrableDomain('www.example.com')).toBe('example.com');
     expect(getRegistrableDomain('example.com')).toBe('example.com');
     expect(getRegistrableDomain('a.b.example.com')).toBe('example.com');
   });
 
-  test('two-part ccTLDs keep three labels (the bug FSR-47 fixes)', () => {
+  test('two-part ccTLDs keep three labels', () => {
     expect(getRegistrableDomain('shop.example.co.uk')).toBe('example.co.uk');
     expect(getRegistrableDomain('www.google.co.uk')).toBe('google.co.uk');
     expect(getRegistrableDomain('store.example.com.au')).toBe('example.com.au');
@@ -40,7 +40,7 @@ describe('getRegistrableDomain (FSR-47)', () => {
   });
 });
 
-describe('sanitizeEventData (FSR-57)', () => {
+describe('sanitizeEventData', () => {
   test('keeps innocent keys that merely CONTAIN a sensitive substring', () => {
     const out = sanitizeEventData({
       author: 'jane',
@@ -93,7 +93,7 @@ describe('sanitizeEventData (FSR-57)', () => {
   });
 });
 
-describe('redactUrl (9.A.4)', () => {
+describe('redactUrl', () => {
   test('redacts secret/PII param VALUES but keeps the param names', () => {
     const out = redactUrl('https://shop.com/reset?token=abc123&email=jane%40x.com');
     expect(out).toBe('https://shop.com/reset?token=__redacted__&email=__redacted__');
@@ -169,13 +169,13 @@ describe('redactUrl (9.A.4)', () => {
     );
   });
 
-  test('TR-04: OAuth-implicit / magic-link token in the FRAGMENT of a query-less URL is redacted', () => {
+  test('OAuth-implicit / magic-link token in the FRAGMENT of a query-less URL is redacted', () => {
     expect(redactUrl('https://app.com/welcome#access_token=eyJhbGciOi.payLOAD.sIg')).toBe(
       'https://app.com/welcome#access_token=__redacted__'
     );
   });
 
-  test('TR-04: multi-param implicit fragment — secrets redacted, non-secret params survive', () => {
+  test('multi-param implicit fragment — secrets redacted, non-secret params survive', () => {
     const out = redactUrl(
       'https://app.com/cb#access_token=eyJ.a.b&refresh_token=r-9f&expires_in=3600&token_type=bearer'
     );
@@ -187,19 +187,19 @@ describe('redactUrl (9.A.4)', () => {
     expect(out).not.toContain('r-9f');
   });
 
-  test('TR-04: query AND fragment both carry secrets — both redacted', () => {
+  test('query AND fragment both carry secrets — both redacted', () => {
     expect(redactUrl('https://a.com/p?sid=1#access_token=eyJ.x.y')).toBe(
       'https://a.com/p?sid=__redacted__#access_token=__redacted__'
     );
   });
 
-  test('TR-04: SPA hash-route with a query redacts only its query portion', () => {
+  test('SPA hash-route with a query redacts only its query portion', () => {
     expect(redactUrl('https://a.com/app#/reset?access_token=abc&view=grid')).toBe(
       'https://a.com/app#/reset?access_token=__redacted__&view=grid'
     );
   });
 
-  test('TR-04: a non-k=v fragment (SPA route / anchor) is left byte-identical', () => {
+  test('a non-k=v fragment (SPA route / anchor) is left byte-identical', () => {
     expect(redactUrl('https://a.com/app#/dashboard')).toBe('https://a.com/app#/dashboard');
     expect(redactUrl('https://a.com/page#section-2')).toBe('https://a.com/page#section-2');
   });
@@ -219,7 +219,7 @@ describe('redactUrl (9.A.4)', () => {
   });
 });
 
-describe('redactPath (1.9.15, services-b-132)', () => {
+describe('redactPath (1.9.15)', () => {
   test('a token after a reset marker is redacted', () => {
     expect(redactPath('/reset/9f8a7b6c5d4e3f2a1b0c')).toBe('/reset/__redacted__');
     expect(redactPath('/account/verify-email/abcDEF1234567890xyz')).toBe('/account/verify-email/__redacted__');

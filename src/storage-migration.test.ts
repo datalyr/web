@@ -1,4 +1,4 @@
-// WEB-29 — the legacy-prefix migration must write a key that get() can read.
+// The legacy-prefix migration must write a key that get() can read.
 //
 // It stripped '__dl_', producing the LOGICAL key ('dl_anonymous_id'). get()
 // prepends this.prefix ('dl_'), so the value actually lives at
@@ -9,7 +9,7 @@ export {};
 
 import { storage } from './storage';
 
-describe('WEB-29 — legacy prefix migration', () => {
+describe('legacy prefix migration', () => {
   beforeEach(() => localStorage.clear());
 
   it('migrates a legacy visitor id so it is actually readable afterwards', () => {

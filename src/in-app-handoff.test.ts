@@ -1,6 +1,6 @@
 /**
  * In-app browser -> real browser handoff. The old raw `_dl_vid` bridge was an
- * identity-takeover hole (FSR-50, identity.test.ts); these tests pin what makes
+ * identity-takeover hole (identity.test.ts); these tests pin what makes
  * `_dl_h` different: it expires, only our own ids are accepted, an existing
  * identity always wins, and a webview never adopts.
  */
@@ -11,7 +11,7 @@ import {
 } from './in-app-handoff';
 import { redactUrl } from './utils';
 
-const VISITOR = 'anon_6095132b-3627-41b5-81a4-df0186de375f';
+const VISITOR = 'anon_44444444-4444-4444-8444-444444444444';
 const NOW = Date.parse('2026-09-18T22:00:00Z');
 const IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)';
 const SAFARI = `${IOS} Version/17.5 Mobile/15E148 Safari/604.1`;
@@ -122,7 +122,7 @@ describe('IdentityManager — _dl_h adoption', () => {
   test('a webview never adopts AND never forwards a token it did not write', () => {
     // A shares a link; B opens it inside Instagram where the writer cannot run (consent
     // unresolved / feature off). If A's token stayed in B's address bar, B's "Open in
-    // Safari" would make Safari adopt A — the FSR-50 merge by the side door.
+    // Safari" would make Safari adopt A — a merge of two people by the side door.
     setUserAgent(INSTAGRAM);
     setUrl(`?${IN_APP_HANDOFF_PARAM}=${encodeInAppHandoff(VISITOR, Date.now())}&keep=1`);
     const identity = new IdentityManager({ persistNewId: false });

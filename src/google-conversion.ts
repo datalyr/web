@@ -1,5 +1,5 @@
 /**
- * Google Ads Website conversion with the server's dedup id (V1.1 P18, scope row W6).
+ * Google Ads Website conversion with the server's dedup id.
  *
  * Ingest adds `pixels.google.conversions` to the Container config only while
  * the DATALYR flag google_browser_conversion_id is on for the workspace and a
@@ -7,15 +7,14 @@
  * whose name is listed there, the Container also fires
  *   gtag('event', 'conversion', { send_to, transaction_id, value?, currency? })
  * where transaction_id is the Data Manager `transactionId` the server sends
- * for the same event (datalyr/datalyr postback/core/google-transaction-id.js;
- * this file is its TypeScript port). Google merges a browser and an uploaded
+ * for the same event (this file mirrors the server's rule). Google merges a browser and an uploaded
  * conversion only on the same transaction id; the call is made only for an
  * event with an order reference of at most 64 characters (never blank).
  * Like the destination pixels it is never sent for a DNT / GPC / US opt-out
  * visitor (destinationPrivacyOptOut, checked by the Container).
  *
  * The shared cases are ./google-transaction-id-cases.json, a byte-for-byte copy
- * of the server's postback/tests/fixtures/google-transaction-id-cases.json.
+ * of the server's.
  */
 import { serverCurrency, serverEventValue } from './server-value';
 
@@ -33,7 +32,7 @@ export interface GoogleConversionConfig {
 const SEND_TO = /^AW-\d{6,15}\/[A-Za-z0-9_-]{1,100}$/;
 const RULE_PATH_PREFIX = /^(?:event_properties|user_properties)\./;
 
-/** postback core/google-transaction-id.js GOOGLE_ORDER_ID_PATHS (the sender's order). */
+/** Where an order id may sit, in the order the server looks. */
 export const GOOGLE_ORDER_ID_PATHS = [
   'order_id', 'orderId', 'transaction_id', 'transactionId', 'purchase_id',
   'invoice_id', 'receipt_id', 'properties.order_id', 'properties.transaction_id',

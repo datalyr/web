@@ -1,5 +1,5 @@
 /**
- * W14: src/fingerprint.ts had no tests. These pin what the collector reads in each
+ * src/fingerprint.ts had no tests. These pin what the collector reads in each
  * mode and how generateHash behaves with and without Web Crypto.
  */
 import { createHash, webcrypto } from 'crypto';

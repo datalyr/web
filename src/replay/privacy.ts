@@ -6,9 +6,6 @@
  * text nodes are maskable), so attributes and URLs are POST-PROCESSED: every FullSnapshot
  * node tree, every mutation's added node trees and every attribute mutation is rewritten
  * in onEmit before it is buffered; heat mode runs the same scrub on its one snapshot.
- *
- * Contract: datalyr-v2 docs/implementation/session-replay-2026-09-26/CHECKLIST.md
- * ("Privacy settings" under Interfaces).
  */
 import type { ReplayPrivacy } from '../replay-loader';
 
@@ -79,8 +76,8 @@ export function needsScrub(_p: ReplayPrivacy): boolean {
 /**
  * Inline images (`data:` URIs) longer than this are replaced, always. On real
  * stores they are the visitor's own uploads far more often than site art (a
- * photo to engrave, previewed and re-cropped as a data URL many times a second:
- * one product page produced 50 MB of recording in a minute), so recording them
+ * photo to engrave, previewed and re-cropped as a data URL many times a second),
+ * so recording them
  * is both a privacy leak and a size blow-up. Small inline icons stay.
  */
 export const INLINE_DATA_MAX = 2048;

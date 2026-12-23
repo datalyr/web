@@ -1,11 +1,11 @@
 /**
- * Storage unit tests: getString round-trips identifiers losslessly (FSR-17) and
- * CookieStorage.get handles duplicate cookie names (FSR-56).
+ * Storage unit tests: getString round-trips identifiers losslessly and
+ * CookieStorage.get handles duplicate cookie names.
  */
 
 import { storage, cookies } from './storage';
 
-describe('SafeStorage.getString (FSR-17)', () => {
+describe('SafeStorage.getString', () => {
   beforeEach(() => { try { localStorage.clear(); } catch { /* memory */ } });
 
   test('a numeric-looking user_id round-trips as the exact STRING (get would parse to number)', () => {
@@ -35,7 +35,7 @@ describe('SafeStorage.getString (FSR-17)', () => {
   });
 });
 
-describe('CookieStorage.get with duplicate names (FSR-56)', () => {
+describe('CookieStorage.get with duplicate names', () => {
   let originalDescriptor: PropertyDescriptor | undefined;
 
   beforeAll(() => {
