@@ -46,7 +46,7 @@ describe('leaving a page', () => {
   beforeEach(() => {
     localStorage.clear();
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-    beacon = jest.fn(() => true);
+    beacon = jest.fn((_url: string, body: Blob) => body.size <= 64 * 1024); // as browsers do
     (navigator as any).sendBeacon = beacon;
   });
 
@@ -83,6 +83,23 @@ describe('leaving a page', () => {
     expect(storedIds()).toEqual([event.event_id]);
   });
 
+  test('a waiting batch too large for a beacon does not hold back the small events behind it', async () => {
+    global.fetch = jest.fn(async () => { throw new TypeError('network'); }) as unknown as typeof fetch;
+    const queue = makeQueue();
+    const large = makeEvent('pageview', { text: 'x'.repeat(70_000) });
+    queue.enqueue(large);
+    void queue.flush();
+    await settle(); // waiting for its next try
+    const small = makeEvent('add_to_cart');
+    queue.enqueue(small);
+
+    await queue.forceFlush(true);
+    const beaconed = beacon.mock.results.filter((r) => r.value === true).length;
+    expect(beaconed).toBe(1);
+    expect(beacon).toHaveBeenCalledTimes(1);
+    expect(storedIds().sort()).toEqual([large.event_id, small.event_id].sort());
+  });
+
   test('a batch on its way is stored but not beaconed; when it arrives after all, the copy goes', async () => {
     let answer!: (value: unknown) => void;
     global.fetch = jest.fn(() => new Promise((r) => { answer = r; })) as unknown as typeof fetch;
@@ -104,11 +121,11 @@ describe('leaving a page', () => {
 
   describe('the next visit', () => {
     /** Page one queues an event and is left; the visitor returns `later` ms afterwards. */
-    async function visitAgain(later: number, leave: (queue: EventQueue) => void = () => undefined): Promise<{ id: string; sent: string[] }> {
+    async function visitAgain(later: number, leave: (queue: EventQueue) => void | Promise<void> = () => undefined): Promise<{ id: string; sent: string[] }> {
       const first = makeQueue();
       const event = makeEvent();
       first.enqueue(event);
-      leave(first);
+      await leave(first);
       await first.forceFlush(true);
       first.destroy();
 
@@ -132,6 +149,19 @@ describe('leaving a page', () => {
       expect(sent).toEqual([]);
       expect(storedIds()).toEqual([]);
       expect(localStorage.getItem('dl_dl_offline_sent')).toBeNull();
+    });
+
+    test('after more than six days: so is one the backlog was sending as the page was left', async () => {
+      const event = makeEvent();
+      localStorage.setItem('dl_dl_offline_queue', JSON.stringify([event]));
+      global.fetch = jest.fn(() => new Promise(() => undefined)) as unknown as typeof fetch;
+      const { sent } = await visitAgain(8 * DAY, async (queue) => {
+        queue.clear();
+        void queue.forceFlush(false);
+        await settle();
+      });
+      expect(sent).not.toContain(event.event_id);
+      expect(storedIds()).toEqual([]);
     });
 
     test('after more than six days: an event that was never sent still goes', async () => {

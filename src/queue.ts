@@ -30,10 +30,14 @@ const SEND_TIMEOUT_MS = 15_000;
 // The largest body to send. Ingest refuses more than 1 MB, and a browser hides that refusal
 // from the page (it looks like a network error), so the batch would be retried for ever.
 const MAX_BODY_BYTES = 900_000;
+// A single event cannot be split, so it may use nearly all of that limit.
+const MAX_SINGLE_EVENT_BYTES = 1_040_000;
 
-// Events kept in memory while nothing can be sent (rate limit, rejected origin). A tab left
-// open for hours must not grow without end.
-const MAX_LIVE_EVENTS = 2000;
+// Events kept in memory while nothing can be sent (rate limit, rejected origin, offline).
+// A tab left open for hours must not grow without end.
+const MAX_BLOCKED_EVENTS = 2000;
+// The same while sending works, for a page that adds events faster than they can be sent.
+const MAX_LIVE_EVENTS = 10_000;
 
 // The longest pause taken from a Retry-After answer.
 const MAX_RETRY_AFTER_S = 60 * 60;
@@ -373,9 +377,10 @@ export class EventQueue {
     }
   }
 
-  /** Drop the oldest ordinary events over MAX_LIVE_EVENTS, never the batch being sent. */
+  /** Drop the oldest ordinary event when too many wait, never the batch being sent. */
   private capLive(): void {
-    if (this.queue.length - this.inFlight.length <= MAX_LIVE_EVENTS) return;
+    const blocked = !this.networkStatus.isOnline || Date.now() < this.rateLimitedUntil;
+    if (this.queue.length - this.inFlight.length <= (blocked ? MAX_BLOCKED_EVENTS : MAX_LIVE_EVENTS)) return;
     for (const keepProtected of [true, false]) {
       for (let i = this.inFlight.length; i < this.queue.length; i++) {
         if (keepProtected && this.isProtectedEvent(this.queue[i])) continue;
@@ -496,8 +501,9 @@ export class EventQueue {
     // a normal fetch (no cap) and succeed.
     const bodyBytes = new Blob([body]).size;
     const useKeepalive = bodyBytes <= 60000;
-    if (bodyBytes > MAX_BODY_BYTES) {
-      if (events.length === 1) throw new PermanentError(413, 'Event too large');
+    if (events.length === 1) {
+      if (bodyBytes > MAX_SINGLE_EVENT_BYTES) throw new PermanentError(413, 'Event too large');
+    } else if (bodyBytes > MAX_BODY_BYTES) {
       return this.sendInHalves(events, endpointIndex);
     }
 
@@ -1262,9 +1268,10 @@ export class EventQueue {
     // Terminal unload.
     const sending = this.unloadStored ? [] : this.queue.slice(0, this.inFlight.length);
     const queued = this.queue.slice(this.inFlight.length);
-    const live = [...sending.filter(e => !this.onWire.has(e.event_id)), ...queued];
-    // Requests that go on without the page: this batch, or a critical event's own send.
-    const sent = [...sending, ...this.offlineQueue].map(e => e.event_id).filter(id => this.onWire.has(id));
+    const live = [...queued, ...sending.filter(e => !this.onWire.has(e.event_id))];
+    // Requests that go on without the page: this batch, one of the stored backlog, or a
+    // critical event's own send.
+    const sent = [...this.onWire];
     const pending = [...sending, ...queued, ...this.offlineQueue];
     this.unloadStored = this.inFlight.length > 0;
 
@@ -1274,7 +1281,10 @@ export class EventQueue {
     this.queue = this.queue.slice(0, this.inFlight.length);
     this.offlineQueue = [];
 
-    if (pending.length === 0) return;
+    if (pending.length === 0) {
+      this.markSentAtUnload(sent);
+      return;
+    }
 
     // Persist the full backlog FIRST so it survives no matter what sendBeacon reports.
     // The next load's response-checked drain delivers + clears it (dedup-safe).
@@ -1313,6 +1323,7 @@ export class EventQueue {
       // Byte length (not UTF-16 .length) so multibyte product names / emoji can't
       // under-count and overflow the cap.
       const evBytes = new Blob([JSON.stringify(ev)]).size + 1;
+      if (evBytes > MAX_BEACON_BYTES) continue; // no beacon can carry it; the stored copy goes
       if (
         current.length > 0 &&
         (current.length >= this.config.batchSize || currentBytes + evBytes > MAX_BEACON_BYTES)
