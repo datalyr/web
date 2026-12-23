@@ -79,12 +79,15 @@ When the SDK starts it takes the queued calls and makes them after `init()`: con
 When `consent_tools` is turned on for your workspace, the SDK reads the visitor's choice from OneTrust, Cookiebot, Usercentrics, CookieYes, Didomi or Google consent mode, and follows it like a `setConsent()` call.
 
 - **Who decides.** Per purpose: your own `setConsent()` call first, then Shopify's Customer Privacy, then the banner. With none of these, tracking is allowed. The banner's answer is kept in memory only.
-- **No answer yet.** Events (at most 100 calls) and ad pixels wait in memory, and nothing already stored is erased. A Google consent mode `default` of `denied`, or a banner that says no before the visitor has chosen, counts as no answer.
+- **The banner has not reported anything yet** (still loading, or a tool that reports nothing before a choice). Ad pixels and custom scripts wait. Events are sent.
+- **The banner says no, but the visitor has not chosen yet.** Events (at most 100 calls), ad pixels and custom scripts wait in memory, and nothing already stored is erased. A Google consent mode `default` of `denied` counts as this. So does an `update` to `denied` that was already there when the script started, unless a grant came before it.
 - **Accepted.** The waiting calls are sent once, in order, with their original time and page.
-- **Refused**, now or on an earlier visit. The waiting calls are dropped and what was stored is erased. Without analytics consent no events are sent; without marketing consent no ad pixel loads. A Google `update` to `denied` that was already there when the script started only stops sending.
-- **Page left without an answer.** The waiting calls are dropped. Events for an ad pixel wait at most 30 minutes, 25 per destination; after that they are dropped and the pixel stays off.
+- **Refused**, now or on an earlier visit. Without analytics consent no events are sent, the waiting calls are dropped and what was stored is erased. Without marketing consent no ad pixel or custom script loads.
+- **Page left without an answer.** The waiting calls are dropped.
 
-Two limits: Google consent mode settings for a region only (`region: [...]`) are ignored, and OneTrust sites without the groups `C0002` and `C0004` are read as no answer. There, call `setConsent()` from your OneTrust callback.
+Events for an ad pixel wait at most 30 minutes, 25 per destination; the rest are dropped. The pixel itself stays off until the visitor accepts.
+
+Two limits: Google consent mode settings for a region only (`region: [...]`) are ignored, because the SDK does not know the visitor's country. OneTrust sites without the groups `C0002` and `C0004` are read as if there were no OneTrust banner: call `setConsent()` from your OneTrust callback there.
 
 The switch is remembered in the browser for 7 days, in case a later config answer carries no switches at all. An answer with other switches but not this one turns it off.
 

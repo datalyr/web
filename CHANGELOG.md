@@ -61,7 +61,7 @@ These versions shipped only through the CDN (`dl.js`) and were never published t
 
 ## 1.9.14
 
-- Identity before conversions: a critical event (`criticalEvents`: `purchase`, `signup`, `subscribe`, `lead`, `conversion` by default) is sent at once, skipping the batch, but an `$identify` tracked just before it waited in the queue for the flush interval (5 s) or a full batch. So `identify(userId, { email })` followed by a critical `track()` reached the server conversion first, and a conversion rule forwarding it to Meta (a sign-up as `CompleteRegistration`, say) could go out before the email was on the profile, lowering match quality. Now, when an `$identify` or `$alias` is still queued, the queued events up to and including the last of them are sent in the same request as the critical event, ahead of it and in their original order, so they arrive (or fail and are retried) together. Events queued after the last identity event stay in the batch as before, and with no identity event queued the critical event goes out alone, as before. The events sent ahead are persisted with the critical event before the send and removed on delivery, so an unload mid-send keeps them; a permanent 4xx drops the whole request (the identity events with it); 429 / 403 backoff and duplicate suppression are unchanged. An `$identify` already in flight in a batch send is not sent again, and one parked in the offline queue after a failed send is not pulled forward. Sites calling `flush()` before a critical `track()` as a workaround can drop it.
+- Identity before conversions: a critical event (`criticalEvents`: `purchase`, `signup`, `subscribe`, `lead`, `conversion` by default) is sent at once, skipping the batch, but an `$identify` tracked just before it waited in the queue for the flush interval (5 s) or a full batch. So `identify(userId, { email })` followed by a critical `track()` reached the server with the conversion first, and a conversion rule forwarding it to Meta (a sign-up as `CompleteRegistration`, say) could go out before the email was on the profile, lowering match quality. Now, when an `$identify` or `$alias` is still queued, the queued events up to and including the last of them are sent in the same request as the critical event, ahead of it and in their original order, so they arrive (or fail and are retried) together. Events queued after the last identity event stay in the batch as before, and with no identity event queued the critical event goes out alone, as before. The events sent ahead are persisted with the critical event before the send and removed on delivery, so an unload mid-send keeps them; a permanent 4xx drops the whole request (the identity events with it); 429 / 403 backoff and duplicate suppression are unchanged. An `$identify` already in flight in a batch send is not sent again, and one parked in the offline queue after a failed send is not pulled forward. Sites calling `flush()` before a critical `track()` as a workaround can drop it.
 
 ## 1.9.13
 
@@ -264,7 +264,7 @@ All notable changes to this project will be documented in this file.
 **Consent and privacy**
 
 - Shopify's Customer Privacy is followed on every install, also without `platform: 'shopify'`, while it is still loading, and when the offline backlog is sent.
-- A visitor who refuses marketing: no Meta or Google ad cookie is made, and click ids and ad cookies are left out of events. `utm_*`, source, medium and campaign stay.
+- A visitor who refuses marketing: no Meta or Google ad cookie is made, and click ids and ad cookies are left out of events. `utm_*`, source, medium, campaign, `_ga` and `_gid` stay.
 - A withdrawal of consent stops adding the visitor id and email to Stripe and CheckoutChamp links.
 - `setConsent({ analytics: false })` stops auto-identify and erases the stored traits, auto-identified email and journey, as `optOut()` does.
 - Visitors who are not tracked (opt-out, Do Not Track, Global Privacy Control) get no ad cookies and no stored touches at page load.
@@ -280,7 +280,7 @@ All notable changes to this project will be documented in this file.
 
 ## [1.7.4] - 2026-06-11
 
-- Stripe payment links (`buy.stripe.com`), pricing tables and buy buttons get the visitor id as `client_reference_id`, and identified users get `prefilled_email`, unless your page sets them. On by default; `stripePaymentLinks: false` turns it off, and `stripeLinkDomains` adds your own payment link hosts. Script tag: `data-stripe-payment-links="false"`, `data-stripe-link-domains="pay.example.com"`. Never for visitors who are not tracked.
+- Stripe payment links (`buy.stripe.com`), pricing tables and buy buttons get the visitor id as `client_reference_id`. Payment links also get `prefilled_email` for identified users, except in strict `privacyMode`. Values your page sets are kept. On by default; `stripePaymentLinks: false` turns it off, and `stripeLinkDomains` adds your own payment link hosts. Script tag: `data-stripe-payment-links="false"`, `data-stripe-link-domains="pay.example.com"`. Never for visitors who are not tracked.
 
 ## [1.7.3] - 2026-06-10
 
@@ -289,7 +289,7 @@ All notable changes to this project will be documented in this file.
 - Events carry `utm_source`, `utm_campaign` and the other `utm_*` names again, next to the short names.
 - A new Meta click replaces the old `_fbc` cookie.
 - `reset()` clears the first and last touch. Properties you pass win over the captured ones.
-- Country domains such as `.co.uk` count as one site.
+- Sites on country domains such as `.co.uk` are told apart correctly: `shop.example.co.uk` and `example.co.uk` are one site, other `.co.uk` domains are not.
 
 **Sending**
 
@@ -325,7 +325,7 @@ All notable changes to this project will be documented in this file.
 **Consent and privacy**
 
 - `optOut()` stops sending and erases waiting events, stored traits, the auto-identified email and the journey.
-- `setConsent()` is followed: `analytics: false` stops events, `marketing: false` or `sale: false` stops the ad pixels.
+- `setConsent()` is followed: `analytics: false` stops events, `marketing: false` or `sale: false` stops the ad pixels. A pixel that is already loaded stays on the page until a reload, but gets no more events.
 - Ad pixels are not loaded for visitors who are not tracked, or in strict mode. `group()` and `alias()` follow consent.
 - `reset()` clears the auto-identified email, super properties and the journey. The auto-identified email is stored encrypted.
 
