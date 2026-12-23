@@ -39,6 +39,7 @@ import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, is
 import {
   generateUUID,
   sanitizeEventData,
+  sendableProperties,
   deepMerge,
   isDoNotTrackEnabled,
   isGlobalPrivacyControlEnabled,
@@ -941,7 +942,7 @@ class Datalyr {
         // What the server copy's event_data starts as (createEventPayload): super
         // properties under the event's own. The destination pixels read value,
         // currency and order ids from it, exactly as the server senders do.
-        const data = deepMerge({}, at?.superProperties ?? this.superProperties, sanitizeEventData(properties));
+        const data = deepMerge({}, sendableProperties(at?.superProperties ?? this.superProperties), sanitizeEventData(properties));
         void this.container.trackToPixels(eventName, properties, eventId, { landing, data }).catch(() => {
           this.log("Pixel forwarding failed; event was not retried to the pixel");
         });
@@ -2442,7 +2443,7 @@ class Datalyr {
     const sanitizedProperties = sanitizeEventData(properties);
     const eventData = deepMerge(
       {},
-      at?.superProperties ?? this.superProperties,
+      sendableProperties(at?.superProperties ?? this.superProperties),
       sanitizedProperties
     );
 
