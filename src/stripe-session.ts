@@ -48,6 +48,15 @@ const MAX_SCAN_BYTES = 65536;
 /** Bodies worth scanning. Stripe ids arrive as JSON or text, never as binary. */
 const SCANNABLE_TYPE_RE = /(json|text|javascript)/i;
 
+/** Live streams: never a create-session answer, and possibly endless. */
+const STREAM_TYPE_RE = /(event-stream|ndjson|jsonl|json-seq|grpc)/i;
+
+/**
+ * The longest our copy of a body is read. While it is open, a page that cancels its own
+ * read of a slow answer does not end the request.
+ */
+const MAX_SCAN_MS = 5000;
+
 export type StripeSessionSink = (sessionId: string) => void;
 
 export interface StripeSessionWatcherOptions {
@@ -137,20 +146,43 @@ export class StripeSessionWatcher {
   private scanResponse(response: Response): void {
     try {
       const type = response.headers?.get?.('content-type') ?? '';
-      if (type && !SCANNABLE_TYPE_RE.test(type)) return;
+      if (type && (!SCANNABLE_TYPE_RE.test(type) || STREAM_TYPE_RE.test(type))) return;
       const declared = Number(response.headers?.get?.('content-length') ?? NaN);
       if (Number.isFinite(declared) && declared > this.maxScanBytes) return;
       const clone = typeof response.clone === 'function' ? response.clone() : null;
       if (!clone) return;
-      void clone
-        .text()
-        .then((body) => this.emit(extractSessionId(body.slice(0, this.maxScanBytes))))
+      void this.readStart(clone)
+        .then((body) => this.emit(extractSessionId(body)))
         .catch(() => {
           /* body already disturbed / opaque response — nothing to do */
         });
     } catch {
       /* never let observation break the request */
     }
+  }
+
+  /** The first maxScanBytes of a body. Stops there, at a session id, or after MAX_SCAN_MS. */
+  private async readStart(response: Response): Promise<string> {
+    const reader = typeof TextDecoder === 'function' ? response.body?.getReader?.() : undefined;
+    if (!reader) return (await response.text()).slice(0, this.maxScanBytes);
+    const decoder = new TextDecoder();
+    const stop = () => { reader.cancel().catch(() => { /* already closed */ }); };
+    const timer = setTimeout(stop, MAX_SCAN_MS); // a pending read() then ends with done
+    let body = '';
+    try {
+      while (body.length < this.maxScanBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        body += decoder.decode(value, { stream: true });
+        // An id at the very end may still be growing: read on.
+        const id = SESSION_ID_RE.exec(body);
+        if (id && id.index + id[0].length < body.length) break;
+      }
+    } finally {
+      clearTimeout(timer);
+      stop();
+    }
+    return body.slice(0, this.maxScanBytes);
   }
 
   private hookFetch(): void {

@@ -150,7 +150,10 @@ class Datalyr {
   private shopifyConsentHandler?: EventListener; // Shopify visitorConsentCollected (9.A.1; removed in destroy)
   private shopifyConsentUnresolvable = false; // loadFeatures failed or never yielded customerPrivacy → stop fail-closing
   private outboundDisposer?: () => void;        // tears down the CC outbound-link observer/listener
-  private stripeLinksDisposer?: () => void;     // tears down the Stripe Payment Link observer/listener
+  private stampedStripeIds = new Set<string>();     // visitor ids and emails written into Stripe links on this
+  private stampedStripeEmails = new Set<string>();  //   page: also recognises a copy the page made of a link
+  private restampStripeLinks?: () => void;      // re-runs the link stamping after the visitor changed
+  private stripeLinksDisposer?: (unstamp?: boolean) => void;     // tears down the Stripe Payment Link observer/listener
   private stripeSessionWatcher?: StripeSessionWatcher; // observes Checkout Session ids (server-created sessions)
   private inAppHandoffTimer: ReturnType<typeof setInterval> | null = null;
   private inAppHandoffWrite: (() => void) | null = null;
@@ -709,7 +712,7 @@ class Datalyr {
   /**
    * Stripe Payment Link decoration + Checkout Session capture (both DEFAULT ON), once per page.
    * Link decoration also needs marketing consent: it is what a withdrawal tears down
-   * (disposeMarketingLinkDecorators), and stamped hrefs are not undone by that.
+   * (disposeMarketingLinkDecorators), which also takes our values out of the links.
    */
   private startStripeLinkFeatures(): void {
     if (!this.shouldTrack()) return;
@@ -1512,6 +1515,11 @@ class Datalyr {
     this.attribution?.forgetSeenTwclid();
     this.session.createNewSession();
     this.syncReplay();
+    try {
+      this.restampStripeLinks?.(); // the links must not keep the previous user's id and email
+    } catch (error) {
+      this.log('Stripe link update failed:', error);
+    }
     this.log('User reset');
   }
 
@@ -1684,7 +1692,7 @@ class Datalyr {
    * (same convention as pixels/auto-identify).
    */
   private disposeMarketingLinkDecorators(): void {
-    try { this.stripeLinksDisposer?.(); } catch { /* best-effort */ }
+    try { this.stripeLinksDisposer?.(true); } catch { /* best-effort */ }
     this.stripeLinksDisposer = undefined;
     try { this.stripeSessionWatcher?.stop(); } catch { /* best-effort */ }
     this.stripeSessionWatcher = undefined;
@@ -2377,7 +2385,12 @@ class Datalyr {
       if (h) hosts.add(h);
     }
 
-    const matchesPaymentLinkHost = (href: string): boolean => {
+    const hostList = Array.from(hosts);
+    const matchesPaymentLinkHost = (href: unknown): boolean => {
+      if (typeof href !== "string") return false; // a link inside an SVG has an object here
+      // This runs for every link on the page: a cheap check before parsing the URL.
+      const lower = href.toLowerCase();
+      if (!hostList.some((h) => lower.includes(h))) return false;
       try {
         const host = new URL(href, window.location.href).hostname.toLowerCase();
         return hosts.has(host); // exact-host equality only
@@ -2401,19 +2414,39 @@ class Datalyr {
       return typeof email === "string" && email ? email : null;
     };
 
+    // A value of ours follows the current visitor (logout, another login); a value the site
+    // wrote is never touched. An email is ours on the link we put it on, or next to an id of ours.
+    const ids = this.stampedStripeIds;
+    const emails = this.stampedStripeEmails;
+    const emailOn = new WeakMap<Element, string>();
+
+    /** Remove our values, except the given ones. */
+    const removeOurs = (el: Element, params: URLSearchParams, keepId: string | null, keepEmail: string | null): boolean => {
+      const id = params.get("client_reference_id");
+      const email = params.get("prefilled_email");
+      const ourId = !!id && ids.has(id);
+      const ourEmail = !!email && (emailOn.get(el) === email || (ourId && emails.has(email)));
+      const dropId = ourId && id !== keepId;
+      const dropEmail = ourEmail && email !== keepEmail;
+      if (dropId) params.delete("client_reference_id");
+      if (dropEmail) params.delete("prefilled_email");
+      return dropId || dropEmail;
+    };
+
     const stampLink = (anchor: HTMLAnchorElement) => {
-      if (!anchor.href || !matchesPaymentLinkHost(anchor.href)) return;
+      if (!matchesPaymentLinkHost(anchor.href)) return;
       // Every write re-checks: a dashboard setting arriving later on the page can still say no.
       if (!this.shouldTrack() || !this.consentAllowsMarketing()) return;
       try {
         const u = new URL(anchor.href, window.location.href);
-        let mutated = false;
         const vid = getClientReferenceId();
+        const email = getPrefilledEmail();
+        let mutated = removeOurs(anchor, u.searchParams, vid, email);
         if (vid && !u.searchParams.get("client_reference_id")) {
           u.searchParams.set("client_reference_id", vid);
+          ids.add(vid);
           mutated = true;
         }
-        const email = getPrefilledEmail();
         if (
           email &&
           !u.searchParams.get("prefilled_email") &&
@@ -2421,6 +2454,8 @@ class Datalyr {
         ) {
           // URL API percent-encodes automatically.
           u.searchParams.set("prefilled_email", email);
+          emails.add(email);
+          emailOn.set(anchor, email);
           mutated = true;
         }
         if (mutated) anchor.href = u.toString();
@@ -2433,8 +2468,10 @@ class Datalyr {
       const vid = getClientReferenceId();
       if (!vid) return;
       document.querySelectorAll("stripe-pricing-table, stripe-buy-button").forEach((el) => {
-        if (!el.getAttribute("client-reference-id")) {
+        const value = el.getAttribute("client-reference-id");
+        if (!value || (value !== vid && ids.has(value))) {
           el.setAttribute("client-reference-id", vid);
+          ids.add(vid);
         }
       });
     };
@@ -2444,8 +2481,25 @@ class Datalyr {
       stampEmbeds();
     };
 
+    /** Consent withdrawn: take our values out of the links again. */
+    const unstampAll = () => {
+      document.querySelectorAll("a[href], stripe-pricing-table, stripe-buy-button").forEach((el) => {
+        try {
+          if (el.tagName !== "A") {
+            if (ids.has(el.getAttribute("client-reference-id") ?? "")) el.removeAttribute("client-reference-id");
+          } else if (matchesPaymentLinkHost((el as HTMLAnchorElement).href)) {
+            const u = new URL((el as HTMLAnchorElement).href);
+            if (removeOurs(el, u.searchParams, null, null)) (el as HTMLAnchorElement).href = u.toString();
+          }
+        } catch {
+          // the page changed the link meanwhile
+        }
+      });
+    };
+
     const onClick = (e: Event) => {
-      const target = (e.target as Element | null)?.closest("a[href]");
+      // A script can dispatch a click on document itself, which has no closest().
+      const target = (e.target as Element | null)?.closest?.("a[href]");
       if (!target) return;
       const anchor = target as HTMLAnchorElement;
       if (!matchesPaymentLinkHost(anchor.href)) return;
@@ -2476,15 +2530,17 @@ class Datalyr {
       const observer = new MutationObserver(scheduleRestamp);
       observer.observe(document.documentElement, { childList: true, subtree: true });
 
-      // Observer + click listener live for the session; pagehide cleans up on
-      // full-page unload, and destroy() tears them down early via this disposer
-      // (otherwise destroy()+re-init() leaks the observer + capturing listener).
-      this.stripeLinksDisposer = () => {
+      // Observer + click listener live as long as the page, also when it comes back from the
+      // back/forward cache. destroy() tears them down early via this disposer (otherwise
+      // destroy()+re-init() leaks the observer + capturing listener).
+      this.restampStripeLinks = stampAll;
+      this.stripeLinksDisposer = (unstamp = false) => {
+        this.restampStripeLinks = undefined;
+        if (unstamp) unstampAll();
         try { observer.disconnect(); } catch { /* idempotent */ }
         if (restampTimer != null) { clearTimeout(restampTimer); restampTimer = null; }
         document.removeEventListener("click", onClick, true);
       };
-      window.addEventListener("pagehide", () => this.stripeLinksDisposer?.(), { once: true });
     } catch (error) {
       this.log("MutationObserver setup failed (Stripe Payment Link sync):", error);
     }
