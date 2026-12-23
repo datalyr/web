@@ -102,6 +102,7 @@ describe('AutoIdentifyManager', () => {
     test.each([
       ['a hidden list id next to it', `${own}<input type="hidden" name="email_list_id" value="7">`],
       ['a newsletter checkbox next to it', `${own}<input type="checkbox" name="email_marketing">`],
+      ['the only email field is hidden', '<input type="hidden" name="email" value="jane@shop.io">'],
       ['a field named preferred_email', '<input type="email" name="preferred_email" value="jane@shop.io">'],
     ])('%s: the visitor is identified', async (_label, inputs) => {
       expect(await submit(inputs)).toEqual(['jane@shop.io']);
@@ -111,7 +112,7 @@ describe('AutoIdentifyManager', () => {
       expect(await submit('<input type="email" name="email" value="latest@shop.io">')).toEqual(['latest@shop.io']);
     });
 
-    test.each(['recipient_email', 'friend_email', 'refer_email', 'email_to', 'gift-email'])('%s is somebody else', async (name) => {
+    test.each(['recipient_email', 'friend_email', 'refer_email', 'email_to', 'gift-email', 'signupReferrerEmail', 'shopReferralEmail', 'emailToAddress'])('%s is somebody else', async (name) => {
       expect(await submit(`<input type="email" name="${name}" value="joe@shop.io">`)).toEqual([]);
     });
 
