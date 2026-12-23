@@ -5,6 +5,7 @@
 
 export {};
 
+import { copyArgument } from './held-calls';
 import { deepMerge, sanitizeEventData } from './utils';
 
 /** Objects that all link to each other, like a page's own objects do. */
@@ -64,6 +65,37 @@ describe('sanitizeEventData: unusual values', () => {
   });
 });
 
+describe('a very long list', () => {
+  const items = Array.from({ length: 2000 }, (_, i) => Object.fromEntries(Array.from({ length: 12 }, (_v, k) => [`field_${k}`, i])));
+
+  test('does not push out the values after it, at any level', () => {
+    const out = sanitizeEventData({ items, value: 99, currency: 'USD', order: { items, total: 5 } });
+    expect(out).toEqual(expect.objectContaining({ value: 99, currency: 'USD' }));
+    expect(Object.keys(out)).toEqual(['items', 'value', 'currency', 'order']);
+    expect(sanitizeEventData({ order: { items, total: 5 } }).order.total).toBe(5);
+  });
+
+  test('shows where it was cut', () => {
+    const list = sanitizeEventData({ items }).items;
+    expect(list.length).toBeLessThan(2000);
+    expect(list[list.length - 1]).toBe('[Too large]');
+  });
+});
+
+describe('a call kept while the banner is open', () => {
+  test('objects that link to each other are copied once each', () => {
+    const cart: Record<string, any> = { id: 1, tangle: tangle(3) };
+    cart.self = cart;
+    const read = jest.fn(() => 1);
+    Object.defineProperty(cart.tangle, 'counted', { enumerable: true, get: read });
+    const copy = copyArgument(cart);
+    cart.id = 2;
+    expect(copy.id).toBe(1);
+    expect(copy.self).toBe(copy);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('deepMerge', () => {
   test('an object replaces a plain value of the same name', () => {
     expect(deepMerge({}, { plan: 'pro' }, { plan: { name: 'team' } })).toEqual({ plan: { name: 'team' } });
@@ -105,6 +137,18 @@ describe('super properties', () => {
     const loop: Record<string, any> = { id: 1 };
     loop.self = loop;
     expect(track({ loop })).toEqual(expect.objectContaining({ a: 1, loop: { id: 1, self: '[Circular]' } }));
+  });
+
+  test('the browser pixels get a sendable copy too', () => {
+    const cart: Record<string, any> = { id: 1, at: new Date('2026-05-04T10:00:00.000Z') };
+    cart.self = cart;
+    const trackToPixels = jest.fn(async () => undefined);
+    instance.container = { trackToPixels, getRemoteConfig: () => null, destroy: () => undefined };
+    instance.track('add_to_cart', { cart, note: 'kept' });
+    expect(trackToPixels).toHaveBeenCalledWith('add_to_cart',
+      { cart: { id: 1, at: '2026-05-04T10:00:00.000Z', self: '[Circular]' }, note: 'kept' },
+      expect.anything(), expect.anything());
+    instance.container = undefined;
   });
 
   test('text and keys are sent as they were set', () => {

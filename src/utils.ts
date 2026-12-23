@@ -206,13 +206,19 @@ function cleanValue(data: any, depthLeft: number, state: CleanState): any {
 
     if (Array.isArray(data)) {
       const list: any[] = [];
-      for (let i = 0; i < data.length && state.left > 0; i++) list.push(cleanValue(data[i], depthLeft - 1, state));
+      for (let i = 0; i < data.length; i++) {
+        list.push(cleanValue(data[i], depthLeft - 1, state));
+        if (state.left <= 0 && i < data.length - 1) {
+          list.push('[Too large]');
+          break;
+        }
+      }
       return list;
     }
 
-    const sanitized: Record<string, any> = {};
+    const entries: Array<[string, any]> = [];
     for (const key in data) {
-      if (state.left <= 0) break;
+      if (entries.length >= state.left) break;
       if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
       let value: any;
       try {
@@ -223,7 +229,16 @@ function cleanValue(data: any, depthLeft: number, state: CleanState): any {
       // Skip sensitive keys (whole-token match — see SENSITIVE_KEY_WORDS)
       if (!state.keepAll && isSensitiveKey(key) &&
           !(key === IP_V4_TOKEN_KEY && typeof value === 'string' && IP_V4_TOKEN_SHAPE.test(value))) continue;
-      sanitized[key] = cleanValue(value, depthLeft - 1, state);
+      entries.push([key, value]);
+    }
+    // Plain values first, so a long list before `value` and `currency` cannot use up the
+    // room for them. The order of the keys stays.
+    const sanitized: Record<string, any> = {};
+    for (const [key] of entries) sanitized[key] = undefined;
+    for (const nested of [false, true]) {
+      for (const [key, value] of entries) {
+        if ((typeof value === 'object' && value !== null) === nested) sanitized[key] = cleanValue(value, depthLeft - 1, state);
+      }
     }
     return sanitized;
   } finally {
