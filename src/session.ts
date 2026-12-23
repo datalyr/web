@@ -12,7 +12,6 @@ export class SessionManager {
   private sessionTimeout: number;
   private lastActivity: number = Date.now();
   private SESSION_KEY = 'dl_session_data';
-  private activityCheckInterval: ReturnType<typeof setInterval> | null = null;
   private activityListeners: Array<{ event: string; handler: EventListener }> = [];
   private sessionCreationLock = false; // FIXED (DATA-02): Mutex to prevent race conditions
   // Fired after the session id changes (new session or rotation). Session replay uses it
@@ -101,6 +100,28 @@ export class SessionManager {
   }
 
   /**
+   * This page's copy of the session has expired. Another tab may have kept the visit going,
+   * or started the next one: join that. Otherwise start a new one. (A plain new session here overwrote the other tab's stored record,
+   * so its visit was split and counted twice.) True when the session is new.
+   */
+  private renewSession(): boolean {
+    const stored = storage.get(this.SESSION_KEY);
+    const visitorId = this.visitorIdProvider?.() ?? null;
+    if (stored && typeof stored.id === 'string' &&
+        this.isSessionValid(stored, Date.now()) &&
+        !(visitorId && stored.visitorId && stored.visitorId !== visitorId)) {
+      const changed = stored.id !== this.sessionId;
+      this.sessionData = stored;
+      this.sessionId = stored.id;
+      this.lastActivity = stored.lastActivity;
+      if (changed) this.notifySessionChange();
+      return false;
+    }
+    this.createNewSession();
+    return true;
+  }
+
+  /**
    * Rotate session ID (security measure)
    *
    * FIXED (DATA-05): Called when user identifies to prevent session fixation attacks
@@ -151,7 +172,7 @@ export class SessionManager {
    */
   getSessionId(): string {
     if (!this.sessionId || !this.isSessionActive()) {
-      this.createNewSession();
+      this.renewSession();
     }
     return this.sessionId!;
   }
@@ -173,8 +194,7 @@ export class SessionManager {
 
     // CRITICAL FIX: Check session validity BEFORE updating lastActivity
     // If we update lastActivity first, sessions will never timeout!
-    if (!this.sessionData || !this.isSessionValid(this.sessionData, now)) {
-      this.createNewSession();
+    if ((!this.sessionData || !this.isSessionValid(this.sessionData, now)) && this.renewSession()) {
       // cleanEventProperties: the tracked event that opened the session counts toward it
       // (before, the landing event of a mid-page session read 0). An activity tick
       // (no eventType) still only opens the session.
@@ -184,6 +204,7 @@ export class SessionManager {
       }
       return;
     }
+    if (!this.sessionData) return;
 
     // Session is valid - update activity timestamp
     this.lastActivity = now;
@@ -362,30 +383,19 @@ export class SessionManager {
       window.addEventListener(event, handleActivity, { passive: true, capture: true });
       this.activityListeners.push({ event, handler: handleActivity });
     });
-
-    // Check for session timeout periodically
-    this.activityCheckInterval = setInterval(() => {
-      if (this.sessionData && !this.isSessionActive()) {
-        this.createNewSession();
-      }
-    }, 60000); // Check every minute
+    // No timer: an expired session is renewed by the next event, read or activity. A timer
+    // started a new session every 30 minutes in every tab left open, with nobody there.
   }
 
   /**
-   * Cleanup listeners and timers
+   * Cleanup listeners
    */
   destroy(): void {
     // Remove activity listeners
     this.activityListeners.forEach(({ event, handler }) => {
-      window.removeEventListener(event, handler);
+      window.removeEventListener(event, handler, { capture: true }); // as added, or it stays
     });
     this.activityListeners = [];
-
-    // Clear interval
-    if (this.activityCheckInterval) {
-      clearInterval(this.activityCheckInterval);
-      this.activityCheckInterval = null;
-    }
   }
 
   /**
