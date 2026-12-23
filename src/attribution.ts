@@ -4,7 +4,7 @@
  */
 
 import { storage, cookies } from './storage';
-import { dropQueryParams, getAllQueryParams, getRegistrableDomain, isHostOrSubdomain, redactUrl, redactPath } from './utils';
+import { detectReferrerSource, dropQueryParams, getAllQueryParams, getRegistrableDomain, isReturnHost, redactUrl, redactPath } from './utils';
 import type { Attribution, TouchPoint } from './types';
 
 export class AttributionManager {
@@ -157,6 +157,10 @@ export class AttributionManager {
   // on SPA navigation), so ids the switch enables can still be read from the landing
   // URL when the switch only becomes known after the landing capture.
   private landingParams: Record<string, string> | null = null;
+  // The page this document was opened on, and whether the visitor moved on from it since.
+  private landingHref = typeof window === 'undefined' ? '' : window.location.href;
+  private navigated = false;
+  private paymentLinkDomainsFn?: () => string[];
   private landingTouchStored = { first: false, last: false };
   // When the landing capture ran, and the timestamp of the last touch stored from the
   // landing URL: a stored last touch newer than both came from a later navigation.
@@ -178,6 +182,8 @@ export class AttributionManager {
     replaceVisibleUrl?: (url: string) => void;
     /** extra_link_signals switch (live; read per capture). Absent = off. */
     extraLinkSignals?: () => boolean;
+    /** The site's own payment link hosts: coming back from one is not a new source. */
+    paymentLinkDomains?: () => string[];
   } = {}) {
     this.attributionWindow = options.attributionWindow || 90 * 24 * 60 * 60 * 1000; // 90 days (increased from 30 for B2B sales cycles)
     // Merge default tracked params with user-provided ones
@@ -186,6 +192,7 @@ export class AttributionManager {
     this.marketingUnansweredFn = options.marketingUnanswered;
     this.replaceVisibleUrl = options.replaceVisibleUrl;
     this.extraLinkSignalsFn = options.extraLinkSignals;
+    this.paymentLinkDomainsFn = options.paymentLinkDomains;
   }
 
   /** extra_link_signals: on only when the predicate returns exactly true. */
@@ -424,6 +431,11 @@ export class AttributionManager {
    * FIXED: Prevents stale attribution data on SPA navigation
    */
   clearCache(): void {
+    this.navigated = true;
+    this.forgetPage();
+  }
+
+  private forgetPage(): void {
     this.queryParamsCache = null;
     this.referrerTwclid = null;
   }
@@ -438,7 +450,7 @@ export class AttributionManager {
     const own = [this.queryParamsCache, this.referrerTwclid] as const;
     const known = this.momentPages.get(moment.href);
     if (known) [this.queryParamsCache, this.referrerTwclid] = known;
-    else if (!live) this.clearCache();
+    else if (!live) this.forgetPage();
     this.moment = moment;
     try {
       return read();
@@ -539,7 +551,7 @@ export class AttributionManager {
     const params = this.queryParamsCache || this.pageParams();
     if (!this.queryParamsCache) {
       this.queryParamsCache = params;
-      if (!this.landingParams) {
+      if (!this.landingParams && (!this.navigated || this.moment?.href === this.landingHref)) {
         this.landingParams = params;
         this.landingCapturedAt = Date.now();
       }
@@ -645,7 +657,9 @@ export class AttributionManager {
     // Capture custom tracked parameters
     for (const param of this.trackedParams) {
       const value = params[param];
-      if (value) {
+      // `source`, `medium` and `campaign` share their key with the UTMs, which win.
+      // (`id` does not: utm_id has no short name.)
+      if (value && (param === 'id' || !params[`utm_${param}`])) {
         attribution[param] = value;
       }
     }
@@ -1053,7 +1067,11 @@ export class AttributionManager {
 
     // Only (re)write first/last touch when this pageview carried a REAL signal — never
     // overwrite stored attribution with the 'direct'/'none' floor of an internal nav.
-    const store = this.moment?.store !== false;
+    // A plain ?source= / ?campaign= on the site's own link (/signup?source=navbar) names a
+    // button, not where the visitor came from: it stays on this event only.
+    const ownLinkLabel = hasRealAttribution && !!lastTouch && !current.clickId && !current.utm_source &&
+      !current.utm_campaign && !current.dl_ksource && !this.queryParamsCache?.lyr && this.cameFromThisSite(current);
+    const store = this.moment?.store !== false && !ownLinkLabel;
     if (store && !firstTouch && hasRealAttribution) {
       this.storeFirstTouch(this.touchForStorage(current));
       if (this.queryParamsCache === this.landingParams) this.landingTouchStored.first = true;
@@ -1164,6 +1182,79 @@ export class AttributionManager {
   }
 
   /**
+   * Whether document.referrer says where this page's visitor came from. It keeps its value
+   * for the life of the document and through a reload or a restored tab, so after an
+   * in-page navigation or a reload it would replace the ad click the visitor landed with.
+   */
+  private referrerIsNew(): boolean {
+    // Nothing stored: tracking was not allowed on the landing page. It still counts, once.
+    return !this.getLastTouch() || !this.movedOn();
+  }
+
+  /** Whether the visit was going on before this page: another route, or a reload. */
+  private movedOn(): boolean {
+    if (this.landingParams && this.queryParamsCache !== this.landingParams) return true;
+    return (!this.landingParams || this.isReloaded()) && !!this.getLastTouch();
+  }
+
+  private isReloaded(): boolean {
+    try {
+      const entry = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      return entry?.type === 'reload' || entry?.type === 'back_forward';
+    } catch {
+      return false; // not known: as a normal page load
+    }
+  }
+
+  /** A payment or sign-in page: the visit was going on before. */
+  private isReturn(host: string): boolean {
+    const own = this.paymentLinkDomainsFn?.();
+    return isReturnHost(host) || (Array.isArray(own) && own.some((d) => String(d).trim().toLowerCase() === host));
+  }
+
+  /** Whether the visitor was on this site already. */
+  private cameFromThisSite(attribution: Attribution): boolean {
+    if (this.movedOn()) return true;
+    const host = attribution.referrerHost?.toLowerCase();
+    return !!host && (this.isReturn(host) || this.isSameRootDomain(host, window.location.hostname.toLowerCase()));
+  }
+
+  /**
+   * What getAttribution() returns and setAttribution() builds on: this page's own signal,
+   * or, where the visitor only moved on, reloaded or came back from paying, the visit's.
+   * `given` is what setAttribution() is about to put on top: values of the visit that
+   * contradict it are left out.
+   */
+  currentAttribution(given: Partial<Attribution> = {}): Attribution {
+    const current = this.captureAttribution();
+    const host = current.referrerHost?.toLowerCase();
+    if (current.clickId || current.campaign || current.lyr || current.source !== 'direct') return current;
+    if (this.referrerIsNew() && !(host && this.isReturn(host))) return current;
+    const touch = this.getLastTouch();
+    if (!touch) return current;
+    const givenSource = given.source || given.utm_source;
+    if (givenSource && givenSource !== touch.source) return current;
+    const visit: Attribution = {
+      ...touch,
+      timestamp: current.timestamp,
+      referrer: current.referrer,
+      referrerHost: current.referrerHost,
+      landingPage: current.landingPage,
+      landingPath: current.landingPath
+    };
+    delete visit.captured_at;
+    delete visit.expires_at;
+    for (const name of ['medium', 'campaign', 'term', 'content']) {
+      const value = given[name] || given[`utm_${name}`];
+      if (!value || value === touch[name]) continue;
+      delete visit[name];
+      delete visit[`utm_${name}`];
+    }
+    if (!this.isMarketingAllowed()) this.stripMarketingSignals(visit);
+    return visit;
+  }
+
+  /**
    * Determine source from attribution data
    */
   private determineSource(attribution: Attribution): string {
@@ -1186,6 +1277,7 @@ export class AttributionManager {
         irclid: 'impact',       // 9.A.6: Impact Radius
         ko_click_id: 'klaviyo', // 9.A.6
         aleid: 'applovin',
+        oppref: 'openai',
         // extra_link_signals (only ever the clickIdType while the switch is on)
         tblcid: 'taboola',
         mgidcid: 'mgid',
@@ -1196,7 +1288,7 @@ export class AttributionManager {
     }
 
     // Check referrer
-    if (attribution.referrerHost) {
+    if (attribution.referrerHost && this.referrerIsNew()) {
       const host = attribution.referrerHost.toLowerCase();
 
       // Same-site referrer = internal navigation, NOT a new acquisition source.
@@ -1209,25 +1301,12 @@ export class AttributionManager {
         return 'direct';
       }
 
-      // Social sources
-      if (host.includes('facebook.com') || host.includes('fb.com')) return 'facebook';
-      // Exact host or subdomain only: a substring test tagged reddit.com, pinterest.com
-      // and microsoft.com (`t.co`) and netflix.com, box.com, xbox.com (`x.com`) as twitter.
-      if (['twitter.com', 't.co', 'x.com'].some(d => isHostOrSubdomain(host, d))) return 'twitter';
-      if (['linkedin.com', 'lnkd.in'].some(d => isHostOrSubdomain(host, d))) return 'linkedin';
-      if (host.includes('instagram.com')) return 'instagram';
-      if (host.includes('youtube.com') || host.includes('youtu.be')) return 'youtube';
-      if (host.includes('tiktok.com')) return 'tiktok';
-      if (host.includes('reddit.com')) return 'reddit';
-      if (host.includes('pinterest.com')) return 'pinterest';
-      
-      // Search engines
-      if (host.includes('google.')) return 'google';
-      if (host.includes('bing.com')) return 'bing';
-      if (host.includes('yahoo.com')) return 'yahoo';
-      if (host.includes('duckduckgo.com')) return 'duckduckgo';
-      if (host.includes('baidu.com')) return 'baidu';
-      
+      // Back from paying or signing in: the visit was going on already.
+      if (this.isReturn(host)) return 'direct';
+
+      const known = detectReferrerSource(host);
+      if (known !== 'other') return known;
+
       return 'referral';
     }
 

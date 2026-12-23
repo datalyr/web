@@ -380,6 +380,7 @@ class Datalyr {
       marketingUnanswered: () => this.heldForAnswer('marketing'),
       // extra_link_signals switch: on once a /container-scripts config said exactly true.
       extraLinkSignals: () => this.extraLinkSignals,
+      paymentLinkDomains: () => this.config.stripeLinkDomains ?? [],
       // Bypass our SPA wrapper when removing the one-time profile parameter,
       // otherwise the privacy cleanup itself would manufacture a pageview.
       replaceVisibleUrl: (url: string) => {
@@ -1640,7 +1641,7 @@ class Datalyr {
    */
   getAttribution(): Attribution {
     if (!this.attribution) return this.getterBeforeInit<Attribution>('getAttribution', {});
-    return this.attribution.captureAttribution();
+    return this.attribution.currentAttribution();
   }
 
   /**
@@ -1668,7 +1669,7 @@ class Datalyr {
    * Set attribution manually
    */
   setAttribution(attribution: Partial<Attribution>): void {
-    const current = this.attribution.captureAttribution();
+    const current = this.attribution.currentAttribution(attribution ?? {});
     const merged = { ...current, ...attribution } as Attribution;
     // M6: actually make this affect events. Previously it only wrote a session key that
     // NOTHING in the event path reads, so setAttribution() was a silent no-op. Route it

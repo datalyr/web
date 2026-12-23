@@ -639,36 +639,48 @@ export function isHostOrSubdomain(host: string, domain: string): boolean {
   return h === d || h.endsWith('.' + d);
 }
 
-// Sources whose domains are matched as exact host or subdomain. Their short domains
-// (`t.co`, `x.com`) are substrings of unrelated hosts (reddit.com, pinterest.com, xbox.com).
-const EXACT_HOST_REFERRER_SOURCES = new Set(['twitter', 'linkedin']);
+const REFERRER_SOURCES: Record<string, string[]> = {
+  facebook: ['facebook.com', 'fb.com'],
+  twitter: ['twitter.com', 't.co', 'x.com'],
+  linkedin: ['linkedin.com', 'lnkd.in'],
+  instagram: ['instagram.com'],
+  youtube: ['youtube.com', 'youtu.be'],
+  tiktok: ['tiktok.com'],
+  reddit: ['reddit.com'],
+  pinterest: ['pinterest.com', 'pinterest.com.au', 'pinterest.com.mx'],
+  bing: ['bing.com'],
+  yahoo: ['yahoo.com'],
+  duckduckgo: ['duckduckgo.com'],
+  baidu: ['baidu.com']
+};
+
+// google.com, google.de, google.co.uk, google.com.au, and Google's Android apps
+// (referrer android-app://com.google.android.…).
+const GOOGLE_HOST_RE = /(^|\.)google\.([a-z]{2,3}|com?\.[a-z]{2})$|^com\.google\.android\./;
 
 /**
- * Detect referrer source
+ * Detect referrer source. Domains are matched as the exact host or a subdomain: as a
+ * substring, `t.co` matched reddit.com and `bing.com` matched climbing.com.
  */
 export function detectReferrerSource(hostname: string): string {
-  const sources: Record<string, string[]> = {
-    google: ['google.com', 'google.'],
-    facebook: ['facebook.com', 'fb.com'],
-    twitter: ['twitter.com', 't.co', 'x.com'],
-    linkedin: ['linkedin.com', 'lnkd.in'],
-    instagram: ['instagram.com'],
-    youtube: ['youtube.com', 'youtu.be'],
-    tiktok: ['tiktok.com'],
-    reddit: ['reddit.com'],
-    pinterest: ['pinterest.com'],
-    bing: ['bing.com'],
-    yahoo: ['yahoo.com'],
-    duckduckgo: ['duckduckgo.com'],
-    baidu: ['baidu.com']
-  };
-  
-  for (const [source, domains] of Object.entries(sources)) {
-    const exact = EXACT_HOST_REFERRER_SOURCES.has(source);
-    if (domains.some(domain => exact ? isHostOrSubdomain(hostname, domain) : hostname.includes(domain))) {
-      return source;
-    }
+  const host = (hostname || '').toLowerCase();
+  for (const [source, domains] of Object.entries(REFERRER_SOURCES)) {
+    if (domains.some((domain) => isHostOrSubdomain(host, domain))) return source;
   }
-  
-  return 'other';
+  return GOOGLE_HOST_RE.test(host) ? 'google' : 'other';
+}
+
+// Payment pages and sign-in pages a visitor returns from. The visit was going on before,
+// so they are never where it came from.
+const RETURN_HOSTS = [
+  'checkout.stripe.com', 'buy.stripe.com', 'pay.stripe.com', 'billing.stripe.com', 'invoice.stripe.com',
+  'hooks.stripe.com', 'link.com', 'paypal.com',
+  'checkout.shopify.com', 'shop.app', 'myshopify.com', 'pay.google.com', 'checkout.paddle.com', 'buy.paddle.com',
+  'accounts.google.com', 'accounts.youtube.com', 'appleid.apple.com', 'login.microsoftonline.com',
+  'login.live.com', 'auth0.com', 'oauth.telegram.org'
+];
+
+/** True for a payment or sign-in host (see RETURN_HOSTS). */
+export function isReturnHost(hostname: string): boolean {
+  return RETURN_HOSTS.some((domain) => isHostOrSubdomain(hostname, domain));
 }
