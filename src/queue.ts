@@ -103,7 +103,7 @@ export class EventQueue {
   private flushLock = false; // FIXED (DATA-03): Mutex to prevent race conditions
   private offlineQueueLock = false; // FIXED (DATA-03): Separate lock for offline queue operations
   private offlineProcessing = false; // FIXED: re-entrancy guard for processOfflineQueue
-  private sendRest = false; // forceFlush: also send what does not fill a batch
+  private sendThrough: IngestEventPayload | null = null; // flushAll: send up to this event, also without a full batch
   private inFlight: IngestEventPayload[] = []; // FIXED: batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
   private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
   private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
@@ -373,7 +373,19 @@ export class EventQueue {
     while (more) {
       const delivered = await this._flush();
       more = delivered && this.enabled && this.networkStatus.isOnline &&
-        this.queue.length >= (this.sendRest ? 1 : this.config.batchSize) && Date.now() >= this.rateLimitedUntil;
+        (this.queue.length >= this.config.batchSize || (!!this.sendThrough && this.queue.includes(this.sendThrough))) &&
+        Date.now() >= this.rateLimitedUntil;
+    }
+  }
+
+  /** Send everything that waits now, also what does not fill a batch. */
+  async flushAll(): Promise<void> {
+    const last = this.queue[this.queue.length - 1] ?? null;
+    this.sendThrough = last;
+    try {
+      await this.flush();
+    } finally {
+      if (this.sendThrough === last) this.sendThrough = null;
     }
   }
 
@@ -1247,12 +1259,7 @@ export class EventQueue {
       // everything parked.
       if (Date.now() < this.rateLimitedUntil) return;
       // A phone may end a hidden tab without another event: leave nothing waiting.
-      this.sendRest = true;
-      try {
-        await this.flush();
-      } finally {
-        this.sendRest = false;
-      }
+      await this.flushAll();
       await this.processOfflineQueue();
       return;
     }
