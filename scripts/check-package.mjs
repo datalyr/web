@@ -4,20 +4,23 @@
  *   npm pack
  *   node scripts/check-package.mjs datalyr-web-<version>.tgz
  *
- * Installs the tarball into an empty project next to the version that is on npm now, then:
+ * Installs the tarball into an empty project next to the version on npm before it, then:
  * - the files: what must be there is there, and nothing else is
  * - import and require work on this Node, without a browser (server rendering)
  * - types resolve in the three ways TypeScript looks for them, old and new TypeScript
- * - nothing public is gone: code written for the version on npm still compiles
+ * - nothing public is gone: methods, their parameters, options and exported names of the
+ *   version on npm are all still there. Not compared when the major version is higher.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const TYPESCRIPT = ['4.9.5', '5.9.3'];
 const NAME = '@datalyr/web';
 const tarball = resolve(process.argv[2] ?? '');
+const VERSION = JSON.parse(execFileSync('tar', ['-xzOf', tarball, 'package/package.json'], { encoding: 'utf8' })).version;
 const dir = mkdtempSync(join(tmpdir(), 'package-'));
 const problems = [];
 
@@ -40,11 +43,14 @@ function check(what, wrong) {
 }
 
 writeFileSync(join(dir, 'package.json'), '{ "name": "empty-project", "private": true }');
-execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--silent', tarball, `published@npm:${NAME}@latest`,
+execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel', 'error', tarball, `published@npm:${NAME}@<=${VERSION}`,
   ...TYPESCRIPT.map((v) => `typescript-${v}@npm:typescript@${v}`)], { cwd: dir, stdio: 'inherit' });
 // TypeScript takes two packages with the same name and version for one: give the old one its own.
 const published = join(dir, 'node_modules/published/package.json');
-writeFileSync(published, JSON.stringify({ ...JSON.parse(readFileSync(published, 'utf8')), name: 'published' }));
+const before = JSON.parse(readFileSync(published, 'utf8'));
+writeFileSync(published, JSON.stringify({ ...before, name: 'published' }));
+const compare = before.version.split('.')[0] === VERSION.split('.')[0];
+console.log(compare ? `Compared with ${before.version}.` : `Not compared with ${before.version}: ${VERSION} may remove things.`);
 
 // ---- files ---------------------------------------------------------------------------
 const root = join(dir, 'node_modules', NAME);
@@ -69,8 +75,6 @@ run(`require on Node ${process.version}`, process.execPath, ['use.cjs']);
 writeFileSync(join(dir, 'types.ts'), `
 import { datalyr, createDatalyrInstance } from '${NAME}';
 import type { DatalyrConfig } from '${NAME}';
-import type * as Now from '${NAME}';
-import type * as Before from 'published';
 
 const config: DatalyrConfig = { workspaceId: 'example' };
 datalyr.init(config);
@@ -79,6 +83,10 @@ datalyr.identify('user-1', { email: 'user@example.com' });
 createDatalyrInstance().track('signup');
 // @ts-expect-error a wrong type is an error, so the types are really read
 datalyr.track(5);
+`);
+if (compare) writeFileSync(join(dir, 'compare.ts'), `
+import type * as Now from '${NAME}';
+import type * as Before from 'published';
 
 // Everything public that the version on npm has, with types that still fit.
 type Public<T> = { [K in keyof T]: T[K] };
@@ -86,14 +94,34 @@ declare const now: Public<typeof Now.datalyr>;
 export const before: Public<typeof Before.datalyr> = now;
 declare const oldConfig: Before.DatalyrConfig;
 export const newConfig: Now.DatalyrConfig = oldConfig;
-declare const nowExports: typeof Now;
-export const names: Record<keyof typeof Before, unknown> = nowExports;
+// TypeScript lets a method lose a parameter, and an object an optional key: look at both.
+type Old = Public<typeof Before.datalyr>;
+type New = Public<typeof Now.datalyr>;
+type Changed = { [K in keyof Old]: Old[K] extends (...args: infer A) => unknown
+  ? New[K & keyof New] extends (...args: infer B) => unknown ? ([A] extends [B] ? never : K) : K
+  : never }[keyof Old];
+export const sameParameters: [Changed] extends [never] ? true : Changed = true;
+declare const oldOption: keyof Before.DatalyrConfig;
+export const sameOptions: keyof Now.DatalyrConfig = oldOption;
 `);
+if (compare) {
+  // Exported names, types included.
+  const ts = createRequire(join(dir, 'x.js'))(`typescript-${TYPESCRIPT.at(-1)}`);
+  const names = (name) => {
+    const file = join(dir, 'node_modules', name, 'dist/index.d.ts');
+    const program = ts.createProgram([file], { types: [] });
+    const checker = program.getTypeChecker();
+    return checker.getExportsOfModule(checker.getSymbolAtLocation(program.getSourceFile(file))).map((s) => s.name);
+  };
+  const now = names(NAME);
+  const old = names('published');
+  check(`all ${old.length} exported names are still there`, old.length > 1 ? old.filter((n) => !now.includes(n)) : ['none found']);
+}
 for (const version of TYPESCRIPT) {
   const ways = [['node', 'es2020'], ['node16', 'node16'], ...(version.startsWith('4') ? [] : [['bundler', 'es2020']])];
   for (const [resolution, module] of ways) {
     run(`types: TypeScript ${version}, moduleResolution ${resolution}`, process.execPath, [`node_modules/typescript-${version}/bin/tsc`,
-      '--noEmit', '--strict', '--target', 'es2020', '--lib', 'es2020,dom', '--module', module, '--moduleResolution', resolution, 'types.ts']);
+      '--noEmit', '--strict', '--target', 'es2020', '--lib', 'es2020,dom', '--module', module, '--moduleResolution', resolution, 'types.ts', ...(compare ? ['compare.ts'] : [])]);
   }
 }
 

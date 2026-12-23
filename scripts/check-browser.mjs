@@ -104,9 +104,13 @@ await check('an event just before leaving arrives', async (context) => {
 await check('nothing is sent after opting out', async (context) => {
   const page = await open(context, '/');
   await arrives('pageview');
-  await page.evaluate(() => { window.datalyr.optOut(); window.datalyr.track('refused'); return window.datalyr.flush(); });
-  await new Promise((r) => setTimeout(r, 1500));
-  assert.ok(!names().includes('refused'), 'an event was sent');
+  await page.evaluate(() => { window.datalyr.optOut(); });
+  received.length = 0;
+  await page.evaluate(() => { window.datalyr.track('refused'); return window.datalyr.flush(); });
+  await go(page, '/next');
+  await page.evaluate(() => { window.datalyr.track('refused'); });
+  await new Promise((r) => setTimeout(r, 7000)); // longer than the timer that sends what waits
+  assert.deepEqual(names(), [], 'events were sent');
 });
 
 await check('works where storage is blocked', async (context) => {
@@ -117,6 +121,8 @@ await check('works where storage is blocked', async (context) => {
     Object.defineProperty(Document.prototype, 'cookie', { ...blocked, set() { throw new DOMException('blocked', 'SecurityError'); } });
   });
   const page = await open(context, '/');
+  assert.deepEqual(await page.evaluate(() => [() => localStorage, () => sessionStorage, () => document.cookie]
+    .map((read) => { try { read(); return 'open'; } catch { return 'blocked'; } })), ['blocked', 'blocked', 'blocked']);
   await page.evaluate(() => { window.datalyr.track('blocked'); return window.datalyr.flush(); });
   await arrives('blocked');
 });
