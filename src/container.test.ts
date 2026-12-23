@@ -37,4 +37,11 @@ describe('Whop Pixel container integration', () => {
       (window as any).whop.q.some((entry: unknown[]) => entry[1] === 'page'),
     ).toBe(true);
   });
+
+  test('page addresses and texts reach the pixels whole', () => {
+    const manager = new ContainerManager({ workspaceId: 'site_test' }) as any;
+    const url = 'https://shop.example/buy?conversion_id=5&option_id=7&region = north';
+    expect(manager.sanitizeProperties({ url, note: 'one = two' })).toEqual({ url, note: 'one = two' });
+    expect(manager.sanitizeProperties({ name: 'A <b>bold</b> mug' })).toEqual({ name: 'A bold mug' });
+  });
 });
