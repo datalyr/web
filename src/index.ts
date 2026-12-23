@@ -92,6 +92,8 @@ const CLEAN_DROPPED_ATTRIBUTION_KEYS: readonly string[] = [
   'referrerHost',
   'landingPage', 'landingPath',
 ];
+/** trackAppDownloadClick: the longest the visitor waits for the click to be sent before the store opens. */
+const DOWNLOAD_FLUSH_TIMEOUT_MS = 1000;
 // Shopify cart watch (startShopifyCartWatch): how often the `cart` cookie is
 // read while the page is visible, and how long after a cart event the cart's
 // attributes are re-read (a widget that rewrites them does so right after).
@@ -978,6 +980,10 @@ class Datalyr {
    * then redirects the user to the appropriate store URL.
    * For Android, encodes attribution params into the Play Store referrer
    * so the mobile SDK can retrieve them deterministically after install.
+   *
+   * The visitor always reaches the store: at once, on the plain link, when this
+   * visitor is not tracked, and after at most DOWNLOAD_FLUSH_TIMEOUT_MS of sending
+   * otherwise. The click is already queued by then and is sent as the page leaves.
    */
   async trackAppDownloadClick(options: {
     targetPlatform: 'ios' | 'android';
@@ -985,6 +991,7 @@ class Datalyr {
   }): Promise<void> {
     if (!this.initialized) {
       console.warn('[Datalyr] SDK not initialized. Call init() first.');
+      if (typeof window !== 'undefined') window.location.href = options.appStoreUrl;
       return;
     }
 
@@ -993,8 +1000,10 @@ class Datalyr {
       app_store_url: options.appStoreUrl,
     };
     if (!this.shouldTrack()) {
-      // Banner not answered: the visitor still gets to the store, without any tracking in the link.
-      if (this.holdCall('track', ['$app_download_click', clickProperties])) window.location.href = options.appStoreUrl;
+      // Banner not answered: the event waits for the answer. Refused, opted out, GPC or DNT:
+      // no event. Either way the visitor gets to the store, with no tracking in the link.
+      this.holdCall('track', ['$app_download_click', clickProperties]);
+      window.location.href = options.appStoreUrl;
       return;
     }
     // Click signals (click-signals.ts): only when the server's config turns
@@ -1023,14 +1032,28 @@ class Datalyr {
     // but on browsers WITHOUT sendBeacon forceFlush falls back to a keepalive fetch —
     // and the synchronous window.location assignment below would tear the page down
     // before that fetch dispatched, losing the click event.
-    await this.queue.forceFlush();
+    //
+    // Capped: forceFlush() also sends the stored backlog and retries with backoff, so behind
+    // an ad blocker or during server trouble it can take minutes.
+    let cap: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.queue.forceFlush().catch(() => undefined),
+      new Promise<void>((resolve) => { cap = setTimeout(resolve, DOWNLOAD_FLUSH_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(cap);
 
     // For Android: append referrer param to Play Store URL with click attribution
     if (options.targetPlatform === 'android' && options.appStoreUrl.includes('play.google.com')) {
       const lastTouch = this.attribution.getLastTouch();
-      const referrerParams = new URLSearchParams();
-      if (lastTouch?.clickId) referrerParams.set('dl_click_id', lastTouch.clickId);
-      if (lastTouch?.clickIdType) referrerParams.set('dl_click_id_type', lastTouch.clickIdType);
+      // Start from a referrer the site already put in its link; ours wins on the same key.
+      let own = '';
+      try { own = new URL(options.appStoreUrl).searchParams.get('referrer') || ''; } catch { /* plain link below */ }
+      const referrerParams = new URLSearchParams(own);
+      // The ad click id is a marketing signal: not for a visitor who refused marketing.
+      if (this.consentAllowsMarketing()) {
+        if (lastTouch?.clickId) referrerParams.set('dl_click_id', lastTouch.clickId);
+        if (lastTouch?.clickIdType) referrerParams.set('dl_click_id_type', lastTouch.clickIdType);
+      }
       if (lastTouch?.source) referrerParams.set('utm_source', lastTouch.source);
       if (lastTouch?.medium) referrerParams.set('utm_medium', lastTouch.medium);
       if (lastTouch?.campaign) referrerParams.set('utm_campaign', lastTouch.campaign);
