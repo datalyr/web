@@ -80,6 +80,30 @@ describe('EventQueue under load', () => {
     expect(queue.getQueueSize()).toBe(0);
   });
 
+  test('it does not wait for events that come after the call', async () => {
+    let more = 50;
+    const batches = stubFetch(() => { if (more-- > 0) queue.enqueue(makeEvent()); return answer(200); });
+    makeQueue();
+    for (let i = 0; i < 5; i++) queue.enqueue(makeEvent());
+    await queue.forceFlush(false);
+    expect(batches.map((b) => b.length)).toEqual([5]);
+    expect(queue.getQueueSize()).toBe(1);
+  });
+
+  test('datalyr.flush() leaves nothing waiting', async () => {
+    const batches = stubFetch(() => answer(200));
+    let sdk: any;
+    jest.isolateModules(() => { sdk = require('./index').createDatalyrInstance(); });
+    sdk.init({ workspaceId: 'ws-flush', enableContainer: false, trackPageViews: false, inAppHandoff: false });
+    await sdk.ready();
+    for (let i = 0; i < 15; i++) sdk.track('step', { i });
+    await sdk.flush();
+    expect(batches.flat().length).toBeGreaterThanOrEqual(15);
+    expect(sdk.getQueueStats().queued).toBe(0);
+    sdk.destroy();
+    delete (window as any).datalyr;
+  });
+
   test('a burst stops at the first batch that fails', async () => {
     const batches = stubFetch(() => answer(500));
     makeQueue();

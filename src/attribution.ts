@@ -1182,10 +1182,14 @@ export class AttributionManager {
    * in-page navigation or a reload it would replace the ad click the visitor landed with.
    */
   private referrerIsNew(): boolean {
-    // Nothing was read on the landing page (tracking was not allowed yet): this is the first look.
-    if (!this.landingParams) return !this.getLastTouch();
-    if (this.queryParamsCache !== this.landingParams) return false;
-    return !(this.isReloaded() && this.getLastTouch());
+    // Nothing stored: tracking was not allowed on the landing page. It still counts, once.
+    return !this.getLastTouch() || !this.movedOn();
+  }
+
+  /** Whether the visit was going on before this page: another route, or a reload. */
+  private movedOn(): boolean {
+    if (this.landingParams && this.queryParamsCache !== this.landingParams) return true;
+    return (!this.landingParams || this.isReloaded()) && !!this.getLastTouch();
   }
 
   private isReloaded(): boolean {
@@ -1205,7 +1209,7 @@ export class AttributionManager {
 
   /** Whether the visitor was on this site already. */
   private cameFromThisSite(attribution: Attribution): boolean {
-    if (!this.referrerIsNew()) return true;
+    if (this.movedOn()) return true;
     const host = attribution.referrerHost?.toLowerCase();
     return !!host && (this.isReturn(host) || this.isSameRootDomain(host, window.location.hostname.toLowerCase()));
   }
