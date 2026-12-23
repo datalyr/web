@@ -15,7 +15,7 @@ const banner = `/**
  */`;
 
 // terser keeps comments that start with `/*!`: the recorder contains code from others.
-const replayBanner = `/*! ${pkg.name} v${pkg.version} replay | contains rrweb and fflate (MIT) | licenses: THIRD-PARTY-NOTICES.md in the npm package */`;
+const replayBanner = `/*! ${pkg.name} v${pkg.version} replay | contains rrweb, fflate and base64-arraybuffer (MIT) | licenses: https://github.com/datalyr/web/blob/main/THIRD-PARTY-NOTICES.md */`;
 
 // Inject the sdk_version literal from package.json at build time. The
 // constant used to be hand-maintained in src/index.ts and drifted (payloads said
