@@ -2,7 +2,8 @@
  * Stress test in a real Chrome against a pretend server on this machine. Nothing leaves it.
  *
  *   npm run build
- *   node stress/run.mjs dist/datalyr.min.js
+ *   node stress/run.mjs dist/datalyr.min.js             all scenarios, one after another
+ *   node stress/run.mjs dist/datalyr.min.js burst tabs  only these
  *
  * Prints one table: events lost and doubled, memory, queue sizes and script time.
  * Needs Node 22 and Chrome (CHROME=/path/to/chrome if it is not found). No packages.
@@ -14,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const bundle = readFileSync(process.argv[2] ?? 'dist/datalyr.min.js', 'utf8');
-const only = process.argv[3]; // one scenario by name
+const only = process.argv.slice(3); // scenarios by name; none = all
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MAX_BODY = 1_048_576;
 
@@ -154,7 +155,7 @@ function count(tracked) {
     doubled: steps.length - unique }; // two ids for one event: would be counted twice
 }
 async function scenario(name, about, body) {
-  if (only && only !== name) return;
+  if (only.length && !only.includes(name)) return;
   resetServer();
   const who = await visitor();
   const started = Date.now();
