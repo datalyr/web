@@ -67,6 +67,21 @@ describe('moving around inside a page', () => {
   });
 });
 
+describe('tracking is allowed only after a route change', () => {
+  test('the referrer still counts, once', () => {
+    const attr = open('/', 'https://www.google.com/');
+    const event = navigate(attr, '/pricing'); // nothing was read on the landing page
+    expect(event).toEqual(expect.objectContaining({ source: 'google', medium: 'organic' }));
+    expect(lastTouch()).toEqual(expect.objectContaining({ source: 'google', medium: 'organic' }));
+  });
+
+  test('it does not replace a stored ad click', () => {
+    open('/?gclid=paid', 'https://www.google.com/').getAttributionData();
+    navigate(open('/', 'https://www.google.com/'), '/pricing');
+    expect(lastTouch()).toEqual(expect.objectContaining({ clickId: 'paid', medium: 'cpc' }));
+  });
+});
+
 describe('the page is loaded again', () => {
   const withNavigation = (type: string): void => {
     Object.defineProperty(performance, 'getEntriesByType', { value: () => [{ type }], configurable: true, writable: true });
@@ -135,6 +150,32 @@ describe('getAttribution() and setAttribution() after a route change', () => {
     expect(lastTouch()).toEqual(expect.objectContaining({ ...expected, campaign: 'x' }));
     instance.destroy();
   });
+});
+
+describe('setAttribution() with a source of its own, after a route change', () => {
+  const moved = (): AttributionManager => {
+    const attr = open('/?utm_source=facebook&utm_medium=paid&utm_campaign=spring&fbclid=X', 'https://l.facebook.com/');
+    attr.getAttributionData();
+    navigate(attr, '/pricing');
+    return attr;
+  };
+
+  test.each([{ source: 'partner' }, { utm_source: 'partner' }])('%p takes nothing over from the ad', (given) => {
+    const base: Record<string, any> = moved().currentAttribution(given as any);
+    for (const key of ['utm_source', 'utm_campaign', 'campaign', 'clickId', 'fbclid']) expect(base[key]).toBeUndefined();
+  });
+
+  test('another campaign of the same source replaces both names', () => {
+    const base: Record<string, any> = moved().currentAttribution({ campaign: 'summer' });
+    expect(base).toEqual(expect.objectContaining({ source: 'facebook', utm_source: 'facebook', clickId: 'X' }));
+    expect(base.utm_campaign).toBeUndefined();
+  });
+});
+
+test('stripeLinkDomains given as a text does not stop the attribution', () => {
+  open('/', 'https://blog.example.org/');
+  const attr = new AttributionManager({ paymentLinkDomains: () => 'pay.example.org' } as any);
+  expect(attr.getAttributionData().source).toBe('referral');
 });
 
 describe('coming back from paying or signing in', () => {
