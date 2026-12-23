@@ -1,5 +1,5 @@
 /**
- * Encryption Module (SEC-03 Fix)
+ * Encryption Module
  *
  * Encrypts sensitive PII data before storing in localStorage
  * Uses Web Crypto API for AES-GCM encryption
@@ -29,7 +29,7 @@ export class DataEncryption {
   /**
    * Initialize encryption with workspace-specific key
    *
-   * FIXED (SEC-03): Now uses random per-device salt stored in localStorage
+   * Now uses random per-device salt stored in localStorage
    *
    * @param workspaceId - Used to derive encryption key
    * @param deviceId - Device-specific identifier for key derivation
@@ -53,13 +53,13 @@ export class DataEncryption {
     if (!crypto.subtle) {
       const error = new Error('Web Crypto API not available - encryption cannot be initialized');
       console.error('[Datalyr Encryption]', error.message);
-      throw error; // FIXED: Fail loudly instead of silently
+      throw error; // Fail loudly instead of silently
     }
 
     try {
       const encoder = new TextEncoder();
 
-      // FIXED (SEC-03): Generate or retrieve random per-device salt
+      // Generate or retrieve random per-device salt
       const saltKey = 'dl_encryption_salt';
       let saltBase64 = localStorage.getItem(saltKey);
 
@@ -90,7 +90,7 @@ export class DataEncryption {
       const key = await crypto.subtle.deriveKey(
         {
           name: 'PBKDF2',
-          salt: this.salt as BufferSource, // FIXED: Random per-device salt instead of static
+          salt: this.salt as BufferSource, // Random per-device salt instead of static
           iterations: 100000, // 100k iterations for security
           hash: 'SHA-256'
         },
@@ -104,14 +104,14 @@ export class DataEncryption {
     } catch (error) {
       console.error('[Datalyr Encryption] Failed to initialize:', error);
       if (request === this.keyRequest) this.key = null;
-      throw error; // FIXED: Fail loudly
+      throw error; // Fail loudly
     }
   }
 
   /**
    * Encrypt sensitive data
    *
-   * FIXED (SEC-03): No longer silently falls back to unencrypted storage
+   * No longer silently falls back to unencrypted storage
    *
    * @param data - Plain text or object to encrypt
    * @returns Base64-encoded encrypted data with IV
@@ -120,7 +120,7 @@ export class DataEncryption {
   async encrypt(data: any): Promise<string> {
     if (this.pending) await this.ready();
     if (!this.key || !crypto.subtle) {
-      // FIXED: Fail loudly instead of silently storing unencrypted
+      // Fail loudly instead of silently storing unencrypted
       throw new Error('Encryption not initialized - cannot encrypt sensitive data');
     }
 
@@ -149,14 +149,14 @@ export class DataEncryption {
 
     } catch (error) {
       console.error('[Datalyr Encryption] Encryption failed:', error);
-      throw error; // FIXED: Fail loudly
+      throw error; // Fail loudly
     }
   }
 
   /**
    * Decrypt sensitive data
    *
-   * FIXED (SEC-03): Still allows backwards compatibility for migration,
+   * Still allows backwards compatibility for migration,
    * but logs warnings when unencrypted data is detected
    *
    * @param encryptedData - Base64-encoded encrypted data
@@ -251,7 +251,7 @@ export class DataEncryption {
   /**
    * Destroy encryption keys (called on SDK destroy)
    *
-   * FIXED (SEC-03): Also clears salt reference
+   * Also clears salt reference
    */
   destroy(): void {
     this.keyRequest += 1;

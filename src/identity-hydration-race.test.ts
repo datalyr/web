@@ -1,4 +1,4 @@
-// D01 — a pending encrypted-identity read must not resurrect a logged-out user.
+// A pending encrypted-identity read must not resurrect a logged-out user.
 //
 // hydrateEncryptedUserId() awaits storage.getEncrypted('dl_user_id_pii'). That read
 // can still be in flight when the page calls reset() (logout): reset() clears the
@@ -26,7 +26,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-describe('D01 — reset() during an in-flight identity hydration', () => {
+describe('reset() during an in-flight identity hydration', () => {
   beforeEach(() => {
     localStorage.clear();
     document.cookie = '__dl_visitor_id=; path=/; max-age=0';
@@ -92,12 +92,12 @@ describe('D01 — reset() during an in-flight identity hydration', () => {
   });
 });
 
-// D02 — the privacy purges (optOut(), setConsent({ analytics: false })) delete the
+// The privacy purges (optOut(), setConsent({ analytics: false })) delete the
 // PII at rest but used to leave the identity generation untouched, so an encrypted
 // read started during init() resolved AFTERWARDS and restored the very address the
 // visitor had just asked us to forget. Every later event shipped their user_id
 // again, and the next page load re-persisted it. invalidateIdentity() closes it.
-describe('D02 — a privacy purge during an in-flight identity hydration', () => {
+describe('a privacy purge during an in-flight identity hydration', () => {
   beforeEach(() => {
     localStorage.clear();
     document.cookie = '__dl_visitor_id=; path=/; max-age=0';

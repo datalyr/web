@@ -1,5 +1,5 @@
 /**
- * Google Ads Website conversion with the server's dedup id (V1.1 P18, scope row W6).
+ * Google Ads Website conversion with the server's dedup id.
  *
  * Ingest adds `pixels.google.conversions` to the Container config only while
  * the DATALYR flag google_browser_conversion_id is on for the workspace and a
@@ -7,15 +7,14 @@
  * whose name is listed there, the Container also fires
  *   gtag('event', 'conversion', { send_to, transaction_id, value?, currency? })
  * where transaction_id is the Data Manager `transactionId` the server sends
- * for the same event (datalyr/datalyr postback/core/google-transaction-id.js;
- * this file is its TypeScript port). Google merges a browser and an uploaded
+ * for the same event (this file mirrors the server's rule). Google merges a browser and an uploaded
  * conversion only on the same transaction id; the call is made only for an
  * event with an order reference of at most 64 characters (never blank).
  * Like the destination pixels it is never sent for a DNT / GPC / US opt-out
  * visitor (destinationPrivacyOptOut, checked by the Container).
  *
  * The shared cases are ./google-transaction-id-cases.json, a byte-for-byte copy
- * of the server's postback/tests/fixtures/google-transaction-id-cases.json.
+ * of the server's.
  */
 import { serverCurrency, serverEventValue } from './server-value';
 
@@ -33,21 +32,21 @@ export interface GoogleConversionConfig {
 const SEND_TO = /^AW-\d{6,15}\/[A-Za-z0-9_-]{1,100}$/;
 const RULE_PATH_PREFIX = /^(?:event_properties|user_properties)\./;
 
-/** postback core/google-transaction-id.js GOOGLE_ORDER_ID_PATHS (the sender's order). */
+/** Where an order id may sit, in the order the server looks. */
 export const GOOGLE_ORDER_ID_PATHS = [
   'order_id', 'orderId', 'transaction_id', 'transactionId', 'purchase_id',
   'invoice_id', 'receipt_id', 'properties.order_id', 'properties.transaction_id',
   'ecommerce.transaction_id', 'commerce.order_id', 'user_data.order_id',
 ];
 
-/** core/utils.js scalarText: a string as it is, a non-negative safe integer as digits. */
+/** As the server does: a string as it is, a non-negative safe integer as digits. */
 function scalarText(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
   return undefined;
 }
 
-/** core/utils.js getValueFromPath (dotted paths, `name[0]` indexes, `list[].field`). */
+/** The value at a path, read as the server does (dotted paths, `name[0]` indexes, `list[].field`). */
 function valueAtPath(object: any, path: string): unknown {
   if (!path || !object) return null;
   if (path.includes('[]')) {
@@ -66,7 +65,7 @@ function valueAtPath(object: any, path: string): unknown {
   }
 }
 
-/** core/utils.js resolveRulePath for the event_data paths ingest publishes. */
+/** Resolves the event_data paths of the dashboard's rules, as the server does. */
 function resolveDataPath(data: unknown, path: string): unknown {
   const value = valueAtPath(data, path.replace(RULE_PATH_PREFIX, ''));
   if (value !== undefined && value !== null) return value;

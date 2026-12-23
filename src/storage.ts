@@ -1,7 +1,7 @@
 /**
  * Storage Module
  * Safe storage wrapper with fallbacks for Safari private mode
- * SEC-03 Fix: Added encryption support for PII data
+ * Added encryption support for PII data
  */
 
 import { dataEncryption } from './encryption';
@@ -12,7 +12,7 @@ interface StorageWrapper {
   set(key: string, value: any): boolean;
   remove(key: string): boolean;
   keys(): string[];
-  // SEC-03: Encrypted storage methods
+  // Encrypted storage methods
   getEncrypted(key: string, defaultValue?: any): Promise<any>;
   setEncrypted(key: string, value: any, current?: () => boolean): Promise<boolean>;
 }
@@ -255,7 +255,7 @@ class SafeStorage implements StorageWrapper {
   }
 
   /**
-   * Get encrypted value from storage (SEC-03 Fix)
+   * Get encrypted value from storage
    *
    * @param key - Storage key
    * @param defaultValue - Default value if not found
@@ -290,9 +290,9 @@ class SafeStorage implements StorageWrapper {
   }
 
   /**
-   * Set encrypted value in storage (SEC-03 Fix)
+   * Set encrypted value in storage
    *
-   * FIXED (SEC-03): Now throws error if encryption fails instead of silent fallback
+   * Now throws error if encryption fails instead of silent fallback
    *
    * @param key - Storage key
    * @param value - Value to encrypt and store
@@ -302,7 +302,7 @@ class SafeStorage implements StorageWrapper {
   async setEncrypted(key: string, value: any, current: () => boolean = () => true): Promise<boolean> {
     const fullKey = this.prefix + key;
 
-    // FIXED: encrypt() now throws instead of returning null
+    // encrypt() now throws instead of returning null
     const encrypted = await dataEncryption.encrypt(value);
     // Replaced or cleared while it was being encrypted: writing it now would undo that.
     if (!current()) return false;

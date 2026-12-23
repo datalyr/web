@@ -1,5 +1,5 @@
 /**
- * W3: session rotation and the legacy-key migration printed console.log lines on
+ * Session rotation and the legacy-key migration printed console.log lines on
  * every site, debug or not. They now print only with `debug: true`.
  */
 import { SessionManager } from './session';

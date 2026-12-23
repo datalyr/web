@@ -1,8 +1,7 @@
 /**
- * Regression tests for the queue data-loss / double-send paths fixed in 1.7.1
- * (WEB-1/2/3/8) and the two follow-up review findings (HIGH-1 in-flight race,
- * HIGH-2 multi-fire unload). queue.ts had ZERO coverage before this — these pin
- * the exact behaviors so they can't silently regress.
+ * Regression tests for the queue data-loss / double-send paths fixed in 1.7.1:
+ * the in-flight race and the several unload events of one page. These pin the
+ * exact behaviors so they can't silently regress.
  */
 
 import { EventQueue } from './queue';
@@ -22,7 +21,7 @@ function makeEvent(name: string, i = 0): IngestEventPayload {
   } as unknown as IngestEventPayload;
 }
 
-describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
+describe('EventQueue — data-loss & double-send paths', () => {
   let queue: EventQueue;
   let originalFetch: any;
   let beacon: jest.Mock;
@@ -51,7 +50,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     });
   }
 
-  test('WEB-8: a failed flush moves events to offline AND removes them from the live queue (single owner)', async () => {
+  test('a failed flush moves events to offline AND removes them from the live queue (single owner)', async () => {
     jest.useFakeTimers();
     (global as any).fetch = jest.fn(() => Promise.reject(new Error('network')));
     // Large flushInterval so the periodic tick doesn't re-drain mid-assertion. Uses the
@@ -68,7 +67,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(queue.getOfflineQueueSize()).toBe(1); // moved to offline as the single owner
   });
 
-  test('WEB-3 / HIGH-1: forceFlush does NOT re-beacon the batch already in-flight in _flush', async () => {
+  test('forceFlush does NOT re-beacon the batch already in-flight in _flush', async () => {
     let resolveFetch!: (v: any) => void;
     (global as any).fetch = jest.fn(() => new Promise((res) => { resolveFetch = res; }));
     queue = newQueue();
@@ -88,7 +87,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(queue.getQueueSize()).toBe(0);
   });
 
-  test('WEB-3 / HIGH-2: repeated terminal forceFlush beacons once', async () => {
+  test('repeated terminal forceFlush beacons once', async () => {
     (global as any).fetch = jest.fn(() => Promise.resolve({ ok: true }));
     queue = newQueue();
     queue.enqueue(makeEvent('pageview', 1));
@@ -102,7 +101,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(queue.getQueueSize()).toBe(0);
   });
 
-  test('WEB-3: a refused beacon persists the events to STORAGE for the next load', async () => {
+  test('a refused beacon persists the events to STORAGE for the next load', async () => {
     beacon.mockReturnValue(false);
     queue = newQueue();
     queue.enqueue(makeEvent('pageview', 1));
@@ -116,7 +115,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(queue.getOfflineQueueSize()).toBe(0); // in-memory detached → repeat unload can't re-beacon
   });
 
-  test('TR-13: an already-persisted backlog is NOT beaconed at terminal unload (drains next load only)', async () => {
+  test('an already-persisted backlog is NOT beaconed at terminal unload (drains next load only)', async () => {
     storage.set(OFFLINE_KEY, [makeEvent('purchase', 100)]); // parked by an earlier session's failed send
     queue = newQueue(); // loads it into the offline queue
     // No live events this session.
@@ -127,7 +126,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(persisted.map((e: any) => e.event_id)).toContain('e_purchase_100'); // still persisted
   });
 
-  test('TR-13: with a live event + a persisted backlog, the beacon carries ONLY the live event', async () => {
+  test('with a live event + a persisted backlog, the beacon carries ONLY the live event', async () => {
     storage.set(OFFLINE_KEY, [makeEvent('purchase', 200)]); // stale backlog
     queue = newQueue();
     queue.enqueue(makeEvent('pageview', 201)); // created THIS session (live)
@@ -155,7 +154,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(persistedIds).toContain('e_purchase_200');
   });
 
-  test('FSR-15: a tab switch (non-terminal forceFlush) within the 429 window never beacons or erases the backlog', async () => {
+  test('a tab switch (non-terminal forceFlush) within the 429 window never beacons or erases the backlog', async () => {
     const fetchMock = jest.fn(() => Promise.resolve({
       ok: false, status: 429, statusText: 'Too Many Requests',
       headers: { get: (h: string) => (h === 'Retry-After' ? '60' : null) },
@@ -175,7 +174,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(storage.get(OFFLINE_KEY, []).length).toBe(1);   // persisted copy intact
   });
 
-  test('FSR-15: terminal forceFlush keeps the persisted copy after a successful beacon (next-load redelivery)', async () => {
+  test('terminal forceFlush keeps the persisted copy after a successful beacon (next-load redelivery)', async () => {
     (global as any).fetch = jest.fn(() => Promise.resolve({ ok: true }));
     queue = newQueue();
     queue.enqueue(makeEvent('pageview', 1));
@@ -189,7 +188,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(storage.get(OFFLINE_KEY, []).length).toBe(2);
   });
 
-  test('FSR-16: a critical event is persisted to the offline queue BEFORE its immediate send', async () => {
+  test('a critical event is persisted to the offline queue BEFORE its immediate send', async () => {
     (global as any).fetch = jest.fn(() => new Promise(() => {})); // never resolves → mid-send
     queue = newQueue();
 
@@ -200,7 +199,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(storage.get(OFFLINE_KEY, []).length).toBe(1);
   });
 
-  test('FSR-16: a delivered critical event is removed from the offline queue', async () => {
+  test('a delivered critical event is removed from the offline queue', async () => {
     (global as any).fetch = jest.fn(() => Promise.resolve({ ok: true }));
     queue = newQueue();
 
@@ -211,7 +210,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(storage.get(OFFLINE_KEY, [])).toEqual([]);
   });
 
-  test('FSR-54: oversized batches drop keepalive (so the 64KB cap does not reject them); small batches keep it', async () => {
+  test('oversized batches drop keepalive (so the 64KB cap does not reject them); small batches keep it', async () => {
     const inits: any[] = [];
     (global as any).fetch = jest.fn((_url: string, init: any) => { inits.push(init); return Promise.resolve({ ok: true }); });
     queue = newQueue({ batchSize: 1 });
@@ -228,7 +227,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(inits[1].keepalive).toBe(true);
   });
 
-  test('FSR-55: a permanent 4xx drops the batch (no retry storm, not parked)', async () => {
+  test('a permanent 4xx drops the batch (no retry storm, not parked)', async () => {
     const fetchMock = jest.fn(() => Promise.resolve({
       ok: false, status: 400, statusText: 'Bad Request', headers: { get: () => null },
     }));
@@ -243,7 +242,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(queue.getOfflineQueueSize()).toBe(0); // dropped, not parked
   });
 
-  test('FSR-55: a poison 4xx batch in the offline queue is dropped on drain, unblocking the rest', async () => {
+  test('a poison 4xx batch in the offline queue is dropped on drain, unblocking the rest', async () => {
     jest.useFakeTimers();
     storage.set(OFFLINE_KEY, [makeEvent('poison', 1), makeEvent('good', 2)]);
     let n = 0;
@@ -259,7 +258,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(queue.getOfflineQueueSize()).toBe(0); // poison dropped, good delivered — no head-of-line block
   });
 
-  test('WEB-1: a persisted offline queue is drained on construction when online', async () => {
+  test('a persisted offline queue is drained on construction when online', async () => {
     jest.useFakeTimers();
     storage.set(OFFLINE_KEY, [makeEvent('pageview', 1)]);
     const fetchMock = jest.fn(() => Promise.resolve({ ok: true }));
@@ -285,7 +284,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(fetchMock).not.toHaveBeenCalled(); // disabled → no drain of pre-opt-out events
   });
 
-  test('TR-15: consentCheck()=false at drain time purges the backlog and does NOT send', async () => {
+  test('consentCheck()=false at drain time purges the backlog and does NOT send', async () => {
     jest.useFakeTimers();
     storage.set(OFFLINE_KEY, [makeEvent('purchase', 1)]);
     const fetchMock = jest.fn(() => Promise.resolve({ ok: true }));
@@ -299,7 +298,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(storage.get(OFFLINE_KEY, null)).toBeNull();  // and purged (mirrors withdrawal)
   });
 
-  test('TR-15: consentCheck()=true lets the drain proceed', async () => {
+  test('consentCheck()=true lets the drain proceed', async () => {
     jest.useFakeTimers();
     storage.set(OFFLINE_KEY, [makeEvent('purchase', 1)]);
     const fetchMock = jest.fn(() => Promise.resolve({ ok: true }));

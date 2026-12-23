@@ -1,19 +1,16 @@
 #!/usr/bin/env node
 /**
- * Build-time bundle guard. (FSR-46 + FSR-103)
+ * Build-time bundle guard.
  *
- * The deployable bundles (datalyr-v2/infra/tracking/dl.dev.js, dl.js, dl.min.js) are
- * a hand-maintained concatenation of the rollup dist + the script-tag bootstrap that
- * auto-inits `data-workspace-id` installs. On 2026-05-26 a `cp dist over dl.dev.js`
- * dropped that bootstrap and took customer tracking down for hours; it recurred as a
- * near-miss on 2026-05-30. The build had NO automated check — a bootstrap-less input
- * produced bootstrap-less production bundles silently.
+ * The script served to websites is this package's dist plus the script-tag bootstrap
+ * that starts `data-workspace-id` installs. A bundle without the bootstrap, or built
+ * from old source, would silently stop tracking on every site that loads it.
  *
  * This script fails hard (exit 1) unless every target bundle contains BOTH:
  *   1. the `data-workspace-id` script-tag bootstrap, AND
  *   2. a current feature literal (`checkoutChampDomains`) — proves the bundle is built
  *      from current source, not a stale concatenation,
- * and unless the bundle's `sdk_version` matches package.json "version" (FSR-103 drift).
+ * and unless the bundle's `sdk_version` matches package.json "version".
  *
  * Session replay (1.8.0): no bundle checked here may contain rrweb (the recorder is
  * the separate dl.replay.<v>.js, loaded on demand), and with --dist the freshly built
@@ -21,9 +18,8 @@
  * bundle's size reported.
  *
  * Usage:
- *   node scripts/check-bundle.js [bundle ...]
  *   node scripts/check-bundle.js --dist     (this package's dist/ after `npm run build`)
- * With no args it checks the three public bundles relative to this package.
+ *   node scripts/check-bundle.js <file ...> (finished scripts, bootstrap included)
  */
 
 const fs = require('fs');
@@ -36,23 +32,12 @@ const expectedVersion = pkg.version;
 
 // Markers every healthy bundle must contain.
 const REQUIRED_MARKERS = [
-  'data-workspace-id',    // the script-tag bootstrap (the 2026-05-26 outage marker)
+  'data-workspace-id',    // the script-tag bootstrap
   'checkoutChampDomains', // a current feature literal — proves it's built from current src
-  'buy.stripe.com',       // D1 Stripe Payment Link auto-decoration (1.7.4+)
+  'buy.stripe.com',       // Stripe Payment Link auto-decoration (1.7.4+)
   'dl_kprofile_id',       // Klaviyo deterministic profile binding (1.7.8+)
   'dl_ksource',           // additive Klaviyo source authority (1.7.10+)
   'dl_kmessage_id'        // additive Klaviyo message join (1.7.10+)
-];
-
-// Default targets: the LIVE deployable bundles in the sibling
-// datalyr-v2/infra/tracking (the R2/track.datalyr.com source of truth).
-// 9.A.3: these used to point at datalyr-app/public — datalyr-app was deprecated and
-// its infra consolidated into datalyr-v2 on 2026-06-26, so the guard was validating
-// a stale copy while the bundles that actually deploy went unchecked.
-const DEFAULT_TARGETS = [
-  path.resolve(__dirname, '..', '..', '..', 'datalyr-v2', 'infra', 'tracking', 'dl.dev.js'),
-  path.resolve(__dirname, '..', '..', '..', 'datalyr-v2', 'infra', 'tracking', 'dl.js'),
-  path.resolve(__dirname, '..', '..', '..', 'datalyr-v2', 'infra', 'tracking', 'dl.min.js'),
 ];
 
 // rrweb fingerprints: rrweb's own serialized attribute names and its public API names.
@@ -76,9 +61,13 @@ const targets = args.filter(a => a !== '--dist');
 const distDir = path.resolve(__dirname, '..', 'dist');
 const files = distMode
   ? [path.join(distDir, 'datalyr.min.js'), ...targets]
-  : (targets.length > 0 ? targets : DEFAULT_TARGETS);
+  : targets;
+if (files.length === 0) {
+  console.error('Usage: node scripts/check-bundle.js --dist | <file ...>');
+  process.exit(1);
+}
 // dist/datalyr.min.js is the raw rollup output: the script-tag bootstrap is only
-// concatenated in by datalyr-v2's tracking build, so it is not required there.
+// added when the served script is built, so it is not required there.
 const bootstrapOptional = new Set(distMode ? [path.join(distDir, 'datalyr.min.js')] : []);
 
 let failures = 0;

@@ -32,7 +32,7 @@ function loadSdkWithEncryptionHeld(): { sdk: SdkModule; release: () => void } {
   return { sdk, release };
 }
 
-const PIXEL = '1045217738333459';
+const PIXEL = '1000000000000001';
 
 function mockNetwork(remoteConfig?: Record<string, unknown>): jest.Mock {
   const fetchMock = jest.fn(async (url: string) => {
@@ -234,7 +234,7 @@ describe('Shopify consent resolving after init starts the container once', () =>
     const fetchMock = mockNetwork();
     const shopify = stubPendingShopify();
     const config = document.createElement('script');
-    config.text = 'var wpmLoader=function(){};wpmLoader({webPixelsConfigList: [{"id":"2046230576",'
+    config.text = 'var wpmLoader=function(){};wpmLoader({webPixelsConfigList: [{"id":"1002",'
       + '"configuration":"{\\"pixel_id\\":\\"' + PIXEL + '\\",\\"pixel_type\\":\\"facebook_pixel\\"}",'
       + '"runtimeContext":"OPEN","type":"APP","apiClientId":2329312}]});';
     document.head.appendChild(config);

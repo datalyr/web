@@ -52,9 +52,9 @@ export class IdentityManager {
   private persistNewId: boolean;
   private sessionTimeout: number;
   /** bumps whenever the persisted identity changes, so an in-flight
-   *  encrypted write — or read (D01) — can tell it has been superseded. */
+   *  encrypted write — or read — can tell it has been superseded. */
   private piiGeneration = 0;
-  /** D01: the hydration currently awaiting an encrypted read. It is both the
+  /** The hydration currently awaiting an encrypted read. It is both the
    *  dedupe handle for concurrent hydrations (one decrypt per page load) and
    *  the handle reset()/invalidateIdentity() drop, so a read that resolves
    *  after a logout or a consent withdrawal cannot land on the new identity. */
@@ -196,8 +196,7 @@ export class IdentityManager {
     }
 
     // 2a. The browser kept our session record but lost the visitor id: Meta's
-    // in-app browsers (Instagram ~2%, Facebook ~1% of sessions vs 0.2%
-    // elsewhere, measured 2026-10-08) reload the ad landing page mid-session
+    // in-app browsers (Instagram, Facebook) reload the ad landing page mid-session
     // with the session intact and both the cookie and dl_anonymous_id gone,
     // so a fresh id split one visit into two visitors. The record is this
     // browser's own storage (never the URL), only a LIVE session counts (an
@@ -430,10 +429,8 @@ export class IdentityManager {
    *
    * The auto-identify path calls `identify(email, { email })`, so the raw
    * address became the `user_id` and was written unencrypted to `dl_user_id`.
-   * Measured 2026-07-25: on the four workspaces using auto-identify, **every**
-   * event carrying a `user_id` had an email in that column (20,502 / 20,502 on
-   * `f6260736` over 7 days) — while the surrounding code went to real lengths to
-   * encrypt the *same* address in `dl_auto_identified_email`.
+   * With auto-identify on, every event's `user_id` is an email, while the
+   * surrounding code goes to real lengths to encrypt the *same* address in `dl_auto_identified_email`.
    *
    * Deliberately narrow: an email is the case that actually occurs and the one
    * the SDK itself creates. Opaque application ids — the overwhelming majority —
@@ -503,7 +500,7 @@ export class IdentityManager {
    * `identify()` that has already run is fresher than anything on disk.
    */
   async hydrateEncryptedUserId(): Promise<void> {
-    // D01 — stamp this hydration with the identity generation it started under.
+    // Stamp this hydration with the identity generation it started under.
     // The encrypted read is async; reset() (logout) and identify() (account
     // change) are not. Without the stamp, a read still in flight at logout
     // resolved AFTER reset() had cleared the user and rotated the anonymous id —
@@ -555,7 +552,7 @@ export class IdentityManager {
   /** Current identity generation. Bumps on reset() and on every persisted
    *  identity change — callers that await their own identity-derived read
    *  (index.ts's `dl_user_traits` hydration) compare it across the await and
-   *  discard the result if it moved. (D01) */
+   *  discard the result if it moved. */
   getIdentityGeneration(): number {
     return this.piiGeneration;
   }
@@ -588,7 +585,7 @@ export class IdentityManager {
     // persistUserId() before dataEncryption has a key; that write rejects and
     // nothing is persisted. By here the key exists, so retry once.
     if (this.userId && IdentityManager.looksLikePII(this.userId)) {
-      // D01: pin the address we are retrying, and re-check the generation after
+      // Pin the address we are retrying, and re-check the generation after
       // the await — a reset() in that window would leave `this.userId` null and
       // re-persist nothing, while an account change must not have OUR retry
       // overwrite the newer user's freshly-written value.
@@ -602,7 +599,7 @@ export class IdentityManager {
     if (this.userId) return;
     try {
       const stored = await storage.getEncrypted('dl_user_id_pii', null);
-      // D01: the read is only authoritative if the identity has not moved since
+      // The read is only authoritative if the identity has not moved since
       // it started. `!this.userId` alone is NOT sufficient — logout satisfies it.
       if (this.isSuperseded(generation)) return;
       if (typeof stored === 'string' && stored && !this.userId) {
@@ -715,7 +712,7 @@ export class IdentityManager {
    */
   reset(): void {
     // invalidate any encrypted write still in flight.
-    // D01: the same bump invalidates an in-flight encrypted *read* — a hydration
+    // The same bump invalidates an in-flight encrypted *read* — a hydration
     // that resolves after this point must not restore the logged-out user onto
     // the new anonymous id generated below. Dropping the handle as well means a
     // late resolution cannot be mistaken for the current one.

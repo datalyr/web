@@ -39,7 +39,7 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
     expect(a.medium).toBe('cpc');
   });
 
-  test('NEW-3: a URL with BOTH fbclid and gclid captures each as a named field (primary = fbclid)', () => {
+  test('a URL with BOTH fbclid and gclid captures each as a named field (primary = fbclid)', () => {
     setPage('?fbclid=fb_1&gclid=g_1');
     const a = attr.captureAttribution() as any;
     // primary is the first by CLICK_IDS priority (fbclid)
@@ -50,7 +50,7 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
     expect(a.gclid).toBe('g_1');
   });
 
-  test('9.A.6: newer click IDs resolve to their real source (not the "paid" fallback)', () => {
+  test('newer click IDs resolve to their real source (not the "paid" fallback)', () => {
     for (const [param, source] of [
       ['gbraid', 'google'], ['wbraid', 'google'], ['rdt_cid', 'reddit'],
       ['obclid', 'outbrain'], ['irclid', 'impact'], ['ko_click_id', 'klaviyo'],
@@ -115,7 +115,7 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
 
   test('Impact: irclickid (the real landing param) is captured as canonical irclid', () => {
     // Impact appends &irclickid= (NOT irclid). Must land under irclid so the server /
-    // MV / source map (irclid→impact) read it; bare irclid alone was dark for real clicks.
+    // the source map (irclid→impact) read it; bare irclid alone was dark for real clicks.
     setPage('?irclickid=impact_click_1');
     const a = attr.captureAttribution() as any;
     expect(a.irclid).toBe('impact_click_1');
@@ -135,7 +135,7 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
     expect(a.source).toBe('google');
   });
 
-  test('NEW-1: an internal navigation does NOT overwrite a real paid last-touch', () => {
+  test('an internal navigation does NOT overwrite a real paid last-touch', () => {
     // Pageview 1: arrive via gclid → last-touch stored as google/cpc
     setPage('?gclid=paid_click');
     attr.getAttributionData();
@@ -162,7 +162,7 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
     expect(storage.get('dl_last_touch')?.source).toBe('facebook');
   });
 
-  test('WEB-17: synthetic _fbp is Meta-conformant fb.1.<ms>.<int> (decimal, not base36)', () => {
+  test('synthetic _fbp is Meta-conformant fb.1.<ms>.<int> (decimal, not base36)', () => {
     setPage('?fbclid=xyz');
     const data = attr.getAttributionData();
     expect(typeof data._fbp).toBe('string');
@@ -178,29 +178,29 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
     expect(storage.get('dl_first_touch')).toBeNull();
   });
 
-  test('FSR-13: UTM params are emitted under the canonical utm_* keys (what ingest/MVs read) AND the stripped alias', () => {
+  test('UTM params are emitted under the canonical utm_* keys (what the server reads) AND the stripped alias', () => {
     setPage('?utm_source=klaviyo&utm_campaign=spring&utm_medium=email&utm_id=message_01HXYZ');
     const a = attr.captureAttribution() as any;
-    // canonical (ingest reads event_data.utm_source; every attribution MV keys on it)
+    // canonical (attribution on the server reads it)
     expect(a.utm_source).toBe('klaviyo');
     expect(a.utm_campaign).toBe('spring');
     expect(a.utm_medium).toBe('email');
     expect(a.utm_id).toBe('message_01HXYZ');
     expect(a.id).toBeUndefined();
-    // stripped alias still present (dashboard MVs + determineSource/Medium read it)
+    // stripped alias still present (the dashboard and determineSource/Medium read it)
     expect(a.source).toBe('klaviyo');
     expect(a.campaign).toBe('spring');
     expect(a.medium).toBe('email');
   });
 
-  test('FSR-13: getAttributionData merges the canonical utm_* keys (so event_data carries them)', () => {
+  test('getAttributionData merges the canonical utm_* keys (so event_data carries them)', () => {
     setPage('?utm_source=podcast&utm_campaign=ep42');
     const data = attr.getAttributionData() as any;
     expect(data.utm_source).toBe('podcast');
     expect(data.utm_campaign).toBe('ep42');
   });
 
-  test('FSR-14: a NEW fbclid over a stale _fbc regenerates _fbc with the new fbclid + a current time', () => {
+  test('a NEW fbclid over a stale _fbc regenerates _fbc with the new fbclid + a current time', () => {
     // Seed a stale _fbc from an OLD campaign (old creation time, old fbclid).
     cookies.set('_fbc', 'fb.1.1000000000000.OLD_CLICK', 90);
     setPage('?fbclid=NEW_CLICK');
@@ -211,14 +211,14 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
     expect(ts).toBeGreaterThan(1000000000000); // refreshed creation time, not the stale one
   });
 
-  test('FSR-14: the SAME fbclid already embedded in _fbc is left untouched (no churn)', () => {
+  test('the SAME fbclid already embedded in _fbc is left untouched (no churn)', () => {
     cookies.set('_fbc', 'fb.1.1700000000000.SAME_CLICK', 90);
     setPage('?fbclid=SAME_CLICK');
     const data = attr.getAttributionData() as any;
     expect(data._fbc).toBe('fb.1.1700000000000.SAME_CLICK');
   });
 
-  test('FSR-48: an internal-nav fallback uses the fresher LAST touch, not the stale first touch', () => {
+  test('an internal-nav fallback uses the fresher LAST touch, not the stale first touch', () => {
     // First touch: January gclid.
     setPage('?gclid=jan_click');
     attr.getAttributionData();
@@ -236,7 +236,7 @@ describe('AttributionManager — capture + last-touch (1.7.1 fixes)', () => {
   });
 });
 
-describe('AttributionManager — TR-03 marketing-consent gating', () => {
+describe('AttributionManager — marketing-consent gating', () => {
   beforeEach(() => { clearAll(); setPage('', ''); });
   afterEach(() => { clearAll(); });
 

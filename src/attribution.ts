@@ -19,7 +19,7 @@ export class AttributionManager {
   // with the params cache on SPA navigation). Applied only while marketing is allowed.
   private referrerTwclid: string | null = null;
   private static readonly KLAVIYO_BINDING_TTL_MS = 10 * 60 * 1000;
-  // FX-126 (remote switch `klaviyoSessionToken`, off by default): a DATALYR-signed
+  // Remote switch `klaviyoSessionToken`, off by default: a DATALYR-signed
   // link token kept for the browser session, never past a dlk2 token's expiry.
   // Shape only; ingest verifies the signature on every event that carries it.
   private static readonly KLAVIYO_SESSION_TOKEN_KEY = 'dl_klaviyo_session_token';
@@ -29,7 +29,7 @@ export class AttributionManager {
   private klaviyoSessionTokenGeneration = 0;
   private klaviyoSessionToken: { token: string; expiresAt: number | null; sessionId: string | null } | null = null;
   // True only for a token captured from this page load's URL: a kept token that
-  // was never tied to a session must not be carried into a later one (verify N3).
+  // was never tied to a session must not be carried into a later one.
   private klaviyoTokenCapturedThisLoad = false;
   private attributionWindow: number;
   private trackedParams: string[];
@@ -72,19 +72,19 @@ export class AttributionManager {
   ];
   // Captured, persisted and consent-stripped like every CLICK_IDS entry, but NOT click
   // evidence: never the primary clickId/clickIdType (so never source/medium paid), and on
-  // its own never a "real signal" that replaces the stored touch. Same as the workers
-  // (infra/cloudflare/lib/click-ids.js CLICK_SIGNAL_FIELDS excludes it).
+  // its own never a "real signal" that replaces the stored touch. The server
+  // treats it the same way.
   private NON_CLICK_EVIDENCE_IDS = new Set(['alart']);
   // Real ad-platform URL params whose value we store under a canonical internal
   // name. Snapchat appends &ScCid= (alias `sccid`) to the landing URL — it does
   // NOT use `sclid`. Query-param lookup is case-sensitive, so capture the real
-  // params and normalize to `sclid`, which ingest / the MV / server-side
-  // attribution all key on. Without this, real Snap ad clicks captured nothing.
+  // params and normalize to `sclid`, which server-side attribution
+  // keys on. Without this, real Snap ad clicks captured nothing.
   private CLICK_ID_ALIASES: Record<string, string> = {
     ScCid: 'sclid',
     sccid: 'sclid',
     // Impact's real landing param is `irclickid`; capture it and normalize to the canonical
-    // `irclid` that ingest / the MV / the source map (`irclid→impact`) all key on. Without
+    // `irclid` that ingest and the source map (`irclid→impact`) key on. Without
     // this, real Impact affiliate clicks were dark on web (only bare `irclid` was captured).
     irclickid: 'irclid',
   };
@@ -428,7 +428,7 @@ export class AttributionManager {
 
   /**
    * Clear query params cache (called on page navigation)
-   * FIXED: Prevents stale attribution data on SPA navigation
+   * Prevents stale attribution data on SPA navigation
    */
   clearCache(): void {
     this.navigated = true;
@@ -546,7 +546,7 @@ export class AttributionManager {
    * Capture current attribution from URL
    */
   captureAttribution(): Attribution {
-    // Cache query params to avoid multiple parses within same page load (Issue #3)
+    // Cache query params to avoid multiple parses within same page load
     // NOTE: Cache is cleared on page navigation to prevent stale data
     const params = this.queryParamsCache || this.pageParams();
     if (!this.queryParamsCache) {
@@ -566,11 +566,9 @@ export class AttributionManager {
 
     // Capture UTM parameters.
     // Emit BOTH the canonical `utm_*` key AND the stripped alias (source/medium/...).
-    // ingest (event_data.utm_source ?? utmSource) and EVERY attribution MV /
-    // lookup pipe key on the prefixed `utm_source`/`utm_campaign` names with no fallback —
-    // stripping the prefix left the UTM leg of the attribution read path dead for all web
-    // events. The stripped alias is still emitted because the dashboard analytics MVs and
-    // determineSource()/determineMedium() read it (and it's the long-standing shape).
+    // Attribution on the server reads the prefixed `utm_source`/`utm_campaign` names with
+    // no fallback, so without the prefix UTMs were lost for all web events. The stripped
+    // alias is still emitted because the dashboard and determineSource()/determineMedium() read it (and it's the long-standing shape).
     for (const utm of this.UTM_PARAMS) {
       const value = params[utm];
       if (value) {
@@ -671,7 +669,7 @@ export class AttributionManager {
       attribution.source = 'klaviyo';
     }
 
-    // Capture referrer. 9.A.4: redact secret/PII query-param values (reset tokens,
+    // Capture referrer. Redact secret/PII query-param values (reset tokens,
     // OAuth codes, emails) — this attribution object is stamped onto every event AND
     // persisted into dl_first_touch/dl_last_touch, so it must be clean at capture.
     if (document.referrer) {
@@ -699,7 +697,7 @@ export class AttributionManager {
   /**
    * Store first touch attribution with 90-day expiration
    *
-   * FIXED (DATA-01): Removed paid priority logic that was corrupting first-touch attribution.
+   * Removed paid priority logic that was corrupting first-touch attribution.
    * First-touch is now IMMUTABLE except for expiration - this ensures accurate revenue attribution.
    */
   storeFirstTouch(attribution: Attribution): void {
@@ -728,7 +726,7 @@ export class AttributionManager {
 
   /**
    * Get first touch attribution
-   * Checks expiry and removes if expired (Issue #4)
+   * Checks expiry and removes if expired
    */
   getFirstTouch(): Attribution | null {
     const data = storage.get('dl_first_touch');
@@ -752,7 +750,7 @@ export class AttributionManager {
 
   /**
    * Get last touch attribution
-   * Checks expiry and removes if expired (Issue #4)
+   * Checks expiry and removes if expired
    */
   getLastTouch(): Attribution | null {
     const data = storage.get('dl_last_touch');
@@ -926,7 +924,7 @@ export class AttributionManager {
 
   /**
    * Check if we have a specific click ID in current params
-   * Uses cached params to avoid multiple URL parses (Issue #3)
+   * Uses cached params to avoid multiple URL parses
    */
   private hasClickId(clickIdType: string): boolean {
     const params = this.queryParamsCache || this.pageParams();
@@ -935,7 +933,7 @@ export class AttributionManager {
 
   /**
    * Get current fbclid from URL if present
-   * Uses cached params to avoid multiple URL parses (Issue #3)
+   * Uses cached params to avoid multiple URL parses
    */
   private getCurrentFbclid(): string | null {
     const params = this.queryParamsCache || this.pageParams();
@@ -1009,12 +1007,9 @@ export class AttributionManager {
     // omitting it meant a bare `?lyr=X` landing (no UTMs, no click id) scored FALSE:
     // the fallback below then replaced `current` wholesale with the stored touch,
     // discarding the tag that had just been parsed, and neither store* call ran, so it
-    // never persisted either. Measured 2026-07-25 on the one workspace whose links are
-    // bare: 96 landing URLs carried `lyr=`, 93 events kept it — 3 lost (3.1%), all of
-    // them returning visitors (a first-time visitor has no stored touch to be replaced
-    // by, which is the only reason the number is 3 and not 96). The edge worker's own
-    // `buildDestination` emits exactly this URL shape when a link defines no UTMs.
-    // iOS (AttributionManager.swift) and React Native persist `lyr` unconditionally;
+    // never persisted either. Only returning visitors were affected (a first-time visitor
+    // has no stored touch to be replaced by). A tracking link with no UTMs lands with
+    // exactly this URL shape. iOS (AttributionManager.swift) and React Native persist `lyr` unconditionally;
     // this brings web into line.
     const hasRealAttribution = !!(
       current.clickId ||
@@ -1263,8 +1258,8 @@ export class AttributionManager {
       const clickIdSources: Record<string, string> = {
         fbclid: 'facebook',
         gclid: 'google',
-        gbraid: 'google',   // 9.A.6: Google Ads (iOS) — was falling through to 'paid'
-        wbraid: 'google',   // 9.A.6: Google Ads (web)
+        gbraid: 'google',   // Google Ads (iOS) — was falling through to 'paid'
+        wbraid: 'google',   // Google Ads (web)
         ttclid: 'tiktok',
         msclkid: 'bing',
         twclid: 'twitter',
@@ -1272,10 +1267,10 @@ export class AttributionManager {
         sclid: 'snapchat',
         dclid: 'doubleclick',
         epik: 'pinterest',
-        rdt_cid: 'reddit',      // 9.A.6
-        obclid: 'outbrain',     // 9.A.6
-        irclid: 'impact',       // 9.A.6: Impact Radius
-        ko_click_id: 'klaviyo', // 9.A.6
+        rdt_cid: 'reddit',
+        obclid: 'outbrain',
+        irclid: 'impact',       // Impact Radius
+        ko_click_id: 'klaviyo',
         aleid: 'applovin',
         oppref: 'openai',
         // extra_link_signals (only ever the clickIdType while the switch is on)

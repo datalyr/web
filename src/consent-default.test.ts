@@ -66,7 +66,7 @@ describe('a Google consent mode default is not a withdrawal', () => {
       if (String(url).includes('/container-scripts')) {
         return {
           ok: true, status: 200,
-          json: async () => ({ scripts: [], pixels: { meta: { enabled: true, pixel_id: '1045217738333459' } }, config: remote }),
+          json: async () => ({ scripts: [], pixels: { meta: { enabled: true, pixel_id: '1000000000000001' } }, config: remote }),
         };
       }
       const response = await ingest();

@@ -412,7 +412,7 @@ describe('twclid from document.referrer', () => {
     expect(storage.get(AttributionManager.SEEN_TWCLID_KEY)).toBeNull();
   });
 
-  describe('privacy (P1 / P3)', () => {
+  describe('privacy', () => {
     const DAY = 86400000;
 
     test('marketing DECLINED: a referrer twclid is never applied: not in the payload, the touches or storage', () => {
@@ -439,7 +439,7 @@ describe('twclid from document.referrer', () => {
       expect(storage.get('dl_last_touch').twclid).toBeUndefined();
     });
 
-    test('marketing DECLINED: alart is not stored in touches; existing click ids keep TR-03 behaviour (stored, stripped)', () => {
+    test('marketing DECLINED: alart is not stored in touches; existing click ids keep their behaviour (stored, stripped)', () => {
       setPage('?alart=u1&aleid=e1&fbclid=fb1&utm_source=applovin');
       const d = new AttributionManager({ marketingAllowed: () => false }).getAttributionData() as any;
       for (const k of ['alart', 'aleid', 'fbclid', 'clickId']) expect(d[k]).toBeUndefined();
@@ -447,7 +447,7 @@ describe('twclid from document.referrer', () => {
         const touch = storage.get(key);
         expect(touch.alart).toBeUndefined();
         expect('alart' in touch).toBe(false);
-        // unchanged TR-03: click ids stay in the touch, only stripped from payloads
+        // Unchanged: click ids stay in the touch, only stripped from payloads
         expect(touch.fbclid).toBe('fb1');
         expect(touch.aleid).toBe('e1');
         expect(touch.clickIdType).toBe('fbclid');

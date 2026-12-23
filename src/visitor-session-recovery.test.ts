@@ -3,9 +3,8 @@
  *
  * Meta's in-app browsers reload the ad landing page mid-session with our
  * session record intact but both the __dl_visitor_id cookie and
- * dl_anonymous_id gone (Instagram ~2%, Facebook ~1% of sessions, measured
- * 2026-10-08). A fresh id split one visit into two visitors, so a pixcene
- * buyer's Stripe purchase landed on a visitor with none of the funnel steps.
+ * dl_anonymous_id gone. A fresh id split one visit into two visitors, so a purchase landed
+ * on a visitor with none of the funnel steps.
  */
 
 import { IdentityManager } from './identity';
@@ -14,7 +13,7 @@ import { storage, cookies } from './storage';
 
 type DatalyrSdkModule = typeof import('./index');
 
-const VISITOR = 'anon_7f06838a-22a9-4aa3-a98e-bf5891412c6e';
+const VISITOR = 'anon_33333333-3333-4333-8333-333333333333';
 
 function clearAll(): void {
   try { localStorage.clear(); } catch { /* memory fallback */ }
@@ -75,7 +74,7 @@ describe('session record carries the visitor id', () => {
     session.destroy();
   });
 
-  test('no visitor id is written while ids must stay in memory (FSR-107)', () => {
+  test('no visitor id is written while ids must stay in memory', () => {
     const identity = new IdentityManager({ persistNewId: false });
     const session = new SessionManager();
     session.setVisitorIdProvider(() => identity.getPersistableAnonymousId());

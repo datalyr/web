@@ -1,11 +1,10 @@
-// WEB-28 — the web SDK must capture OpenAI Ads' `oppref`.
+// The web SDK must capture OpenAI Ads' `oppref`.
 //
 // It was present in iOS (AttributionManager.swift) and React Native
-// (src/attribution.ts) since launch but absent from the web SDK and from the
-// shipped infra/tracking/dl.js, so every OpenAI Ads *web* conversion delivered
-// with attribution_type: none. The postback resolver reads it two ways —
-// eventData.oppref directly, and the clickIdType/clickId pair
-// (postback/platforms/openai.js:121-131) — so both must be produced.
+// (src/attribution.ts) since launch but absent from the web SDK, so
+// OpenAI Ads web conversions carried no click id. The server reads it two ways,
+// eventData.oppref directly and the clickIdType/clickId pair, so both must be
+// produced.
 
 export {};
 
@@ -15,7 +14,7 @@ function withUrl(search: string) {
   window.history.replaceState({}, '', `/landing${search}`);
 }
 
-describe('WEB-28 — oppref capture', () => {
+describe('oppref capture', () => {
   beforeEach(() => {
     localStorage.clear();
     withUrl('');
@@ -28,7 +27,7 @@ describe('WEB-28 — oppref capture', () => {
     expect(data.oppref).toBe('op_abc123');
   });
 
-  it('exposes it as the clickId/clickIdType pair the postback resolver reads', () => {
+  it('exposes it as the clickId/clickIdType pair the server reads', () => {
     withUrl('?oppref=op_abc123');
     const attribution = new AttributionManager({} as never);
     const data = attribution.getAttributionData();

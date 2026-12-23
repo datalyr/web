@@ -409,11 +409,11 @@ export interface PixelConfig {
     /** DATALYR event name → Insight Tag conversion id, from active website LinkedIn rules. */
     events?: Record<string, string>;
   };
-  /** Registered ahead of their pixels (p18). The Container ignores these keys
+  /** Registered ahead of their pixels. The Container ignores these keys
    *  until each platform's module and its start call land; ingest names them
    *  only once that destination's gate is on. Event maps: DATALYR event name →
    *  the platform's event name, from active website rules. */
-  /** Pinterest Tag (P18 W1, src/pixels/pinterest.ts): DATALYR event name → Conversions API event_name. */
+  /** Pinterest Tag (src/pixels/pinterest.ts): DATALYR event name → Conversions API event_name. */
   pinterest?: { enabled: boolean; tag_id: string; events?: Record<string, string>; values?: string[]; currencies?: Record<string, string> };
   reddit?: {
     enabled: boolean;
@@ -437,7 +437,7 @@ export interface PixelConfig {
   };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
   /** Present only for workspaces with an active Snapchat connection while the
-   *  Snap Pixel gate (ingest SNAPCHAT_BROWSER_PIXEL_ENABLED) is on. The pixel
+   *  Snap Pixel gate (a server switch) is on. The pixel
    *  lives in dl.pixels.<v>.js. */
   snapchat?: {
     enabled: boolean;
@@ -457,7 +457,7 @@ export class ContainerManager {
   private sessionLoadedScripts = new Set<string>();
   private pixels: PixelConfig | null = null;
   /** SDK runtime config from the /container-scripts `config` envelope (the
-   *  dashboard sdk_config + server-computed defaults). undefined if the worker
+   *  dashboard sdk_config + server-computed defaults). undefined if the server
    *  doesn't send it — caller then falls back to built-in defaults. */
   private remoteConfig?: SdkRemoteConfig;
   private workspaceId: string;
@@ -924,7 +924,7 @@ export class ContainerManager {
 
   /**
    * Load external JavaScript with SRI validation
-   * SECURITY (Phase 1.2): SRI is now REQUIRED for external scripts
+   * SECURITY: SRI is REQUIRED for external scripts
    */
   private loadExternalScript(script: ContainerScript): void {
     // Validate URL before loading
@@ -1050,7 +1050,7 @@ export class ContainerManager {
     if (this.pixels.pinterest?.enabled === true && this.pixels.pinterest.tag_id && this.initAllowed('pinterest', only)) {
       this.startDestinationPixel('pinterest', this.pixels.pinterest);
     }
-    // The Reddit Pixel (p18): same module, same gates; its own PageVisit only when ingest says 'auto'.
+    // The Reddit Pixel: same module, same gates; its own PageVisit only when ingest says 'auto'.
     if (this.pixels.reddit?.enabled === true && this.pixels.reddit.pixel_id && this.initAllowed('reddit', only)) {
       this.startDestinationPixel('reddit', this.pixels.reddit);
     }
@@ -1733,8 +1733,8 @@ export class ContainerManager {
         // event and event_id parameters are identical (48h window, first copy
         // wins), so without this the browser and server copies of every
         // conversion were counted twice. The id is the SDK's per-event uuid,
-        // which reaches the postback worker as the event's event_id — the same
-        // value postback/platforms/tiktok.js already sends as `event_id`.
+        // which reaches the server as the event's event_id, the value it sends
+        // to TikTok as `event_id`.
         // Third positional arg per TikTok's Pixel SDK: ttq.track(event, properties, { event_id }).
         const send = (target: any) => {
           if (eventId) {
@@ -1827,8 +1827,8 @@ export class ContainerManager {
    *
    * Source of truth is the rule map (tiktok.event_mappings from
    * /container-scripts, keyed by the exact trigger event name), because the
-   * Events API sender resolves the name the same way — postback
-   * platforms/tiktok.js sends `rule.platform_event_name || event.event_name`.
+   * Events API sender resolves the name the same way: the rule's
+   * platform event name, else the event's own name.
    * TikTok dedupes on event_name AND event_id, so a rule renamed off the static
    * default below would double-count if the browser ignored the map. Same
    * ordering, and the same reason, as resolveMetaEventName.
@@ -1870,7 +1870,7 @@ export class ContainerManager {
   private resolveMetaEventName(metaConfig: any, eventName: string, sanitizedEventName: string): string {
     // Map our event name to Meta's standard event vocabulary so the browser
     // Pixel fires e.g. "Purchase", not "purchase". This MUST match the
-    // platform_standard_event the postback worker sends server-side, or Meta
+    // platform_standard_event the server sends, or Meta
     // won't dedupe (dedup = event_name + event_id). These defaults mirror the
     // server-side auto-detect map; custom rule choices may not line up.
     const metaEventMap: Record<string, string> = {
@@ -1918,7 +1918,7 @@ export class ContainerManager {
   }
 
   /**
-   * SECURITY MODEL (Phase 1.1 Fix):
+   * SECURITY MODEL:
    *
    * Inline scripts run in sandboxed iframes with 'allow-scripts' only.
    * This prevents:

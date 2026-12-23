@@ -40,7 +40,7 @@ describe('replay gates', () => {
   });
 
   test.each<[string, Partial<ReplayGateInputs>]>([
-    ['no remote key (older worker / container off)', { remote: undefined }],
+    ['no remote key (older server / container off)', { remote: undefined }],
     ['remote null', { remote: null }],
     ['dashboard disabled', { remote: { enabled: false, sampleRate: 1 } }],
     ['enabled not strictly true', { remote: { enabled: 'true' as unknown as boolean, sampleRate: 1 } }],

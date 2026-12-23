@@ -279,7 +279,7 @@ describe('X Pixel: events', () => {
     manager = await started();
     // A purchase whose value the server would not take from the browser
     // (not in `values`): left to the server entirely.
-    expect(await manager.trackToPixels('purchase', { order_id: 6896206413937, value: 99, currency: 'eur' }, 'evt-p0')).toEqual([]);
+    expect(await manager.trackToPixels('purchase', { order_id: 6000000000001, value: 99, currency: 'eur' }, 'evt-p0')).toEqual([]);
     // A bare Event ID gets the pixel prefix; a non-purchase uses the event id.
     await manager.trackToPixels('signup_done', { order_id: 'not-used' }, 'evt-signup');
     // Value allowed for this one.
@@ -306,14 +306,14 @@ describe('X Pixel: events', () => {
     // skips the whole conversion, so nothing at all, purchase or not.
     expect(await manager.trackToPixels('purchase', { order_id: 'o2', value: 9, currency: ' eur' }, 'e2')).toEqual([]);
     expect(await manager.trackToPixels('signup_done', { currency: 'EURO' }, 'e3')).toEqual([]);
-    expect(await manager.trackToPixels('purchase', { order_id: 6896206413937, value: 25, currency: 'eur',
+    expect(await manager.trackToPixels('purchase', { order_id: 6000000000001, value: 25, currency: 'eur',
       items: [{ product_id: 'p1', sku: 'SKU-1', title: 'Tee', price: 12.5, quantity: 2 }], email: 'a@b.co' }, 'e4')).toEqual(['x']);
     // No event currency: USD, as the server; without an order reference the conversion_id is the event id.
     expect(await manager.trackToPixels('purchase', { value: 10 }, 'evt-p')).toEqual(['x']);
     // The rule's currency before USD.
     await manager.trackToPixels('product_added', { amount: '3' }, 'e5');
     expect(events()).toEqual([
-      ['event', 'tw-q19sf-q19sg', { conversion_id: '6896206413937', value: 25, currency: 'EUR',
+      ['event', 'tw-q19sf-q19sg', { conversion_id: '6000000000001', value: 25, currency: 'EUR',
         contents: [{ content_id: 'SKU-1', content_group_id: 'p1', content_name: 'Tee', content_price: 12.5, num_items: 2 }] }],
       ['event', 'tw-q19sf-q19sg', { conversion_id: 'evt-p', value: 10, currency: 'USD' }],
       ['event', 'tw-q19sf-q19si', { conversion_id: 'e5', value: 3, currency: 'GBP' }],

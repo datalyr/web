@@ -8,9 +8,8 @@
  * track call: ttq.track(event, properties, { event_id }).
  *
  * The id has to be the SDK's per-event uuid, because that is the value the
- * ingested event carries as `event_id` and therefore the value the postback
- * worker sends (infra/cloudflare/postback/platforms/tiktok.js:
- * `event_id: event.event_id || event.id`). These tests pin both halves: the
+ * ingested event carries as `event_id` and therefore the value the
+ * server sends. These tests pin both halves: the
  * browser call shape, and that the id equals the one on the ingested payload.
  */
 export {}; // module scope: index.test.ts declares the same helper names globally
@@ -153,7 +152,7 @@ describe('TikTok Pixel mirror carries the Events API dedup id', () => {
     const ingestedEventId = enqueued[0].event_id;
     expect(typeof ingestedEventId).toBe('string');
     expect(ingestedEventId.length).toBeGreaterThan(0);
-    // postback/platforms/tiktok.js sends `event_id: event.event_id || event.id`.
+    // The server sends the ingested event's event_id.
     expect(ttq.track).toHaveBeenCalledWith('CompletePayment', { value: 40, currency: 'USD' }, { event_id: ingestedEventId });
     instance.destroy();
   });

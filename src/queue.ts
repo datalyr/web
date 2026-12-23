@@ -22,7 +22,7 @@ const IDENTITY_EVENTS = ['$identify', '$alias'];
 // within the same visit. A 403 carries no Retry-After, so this is fixed.
 const ORIGIN_REJECTED_BACKOFF_MS = 5 * 60 * 1000;
 
-// 1.9.15 (services-b-135): a send that hangs used to hold the flush lock forever while the
+// 1.9.15: a send that hangs used to hold the flush lock forever while the
 // live queue grew behind it. After this long the request is aborted and takes the normal
 // transient-failure path (fallback endpoint, backoff, then the offline queue).
 const SEND_TIMEOUT_MS = 15_000;
@@ -100,18 +100,18 @@ export class EventQueue {
   private recentEventIds = new Set<string>();
   private MAX_RECENT_EVENT_IDS = 1000;
   private OFFLINE_QUEUE_KEY = 'dl_offline_queue';
-  private flushLock = false; // FIXED (DATA-03): Mutex to prevent race conditions
-  private offlineQueueLock = false; // FIXED (DATA-03): Separate lock for offline queue operations
-  private offlineProcessing = false; // FIXED: re-entrancy guard for processOfflineQueue
+  private flushLock = false; // Mutex to prevent race conditions
+  private offlineQueueLock = false; // Separate lock for offline queue operations
+  private offlineProcessing = false; // re-entrancy guard for processOfflineQueue
   private sendThrough: IngestEventPayload | null = null; // flush: send up to this event, also without a full batch
-  private inFlight: IngestEventPayload[] = []; // FIXED: batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
-  private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
+  private inFlight: IngestEventPayload[] = []; // batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
+  private enabled = true; // when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
   private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
   private pageEvents = new WeakSet<IngestEventPayload>(); // events queued by this page (not loaded from storage)
   private consentCheck?: () => boolean; // live consent gate re-evaluated at DRAIN time (not just the latched `enabled`)
-  private rateLimitedUntil = 0; // FIXED (429): skip flush/drain until the server's Retry-After window passes
+  private rateLimitedUntil = 0; // skip flush/drain until the server's Retry-After window passes
   // permanent drops used to be invisible — a debug-gated log line and
-  // nothing else, so 11 days of 403s looked identical to a healthy queue. Counted
+  // nothing else, so a run of refusals looked identical to a healthy queue. Counted
   // here and exposed via getStats() so a drop is at least observable.
   private droppedEventCount = 0;
   private lastDropStatus: number | null = null;
@@ -133,7 +133,7 @@ export class EventQueue {
   private clears = 0; // how often clear() ran: a batch from before it is not sent again
   private criticalSending = new Set<string>();
   private unloadStored = false; // a terminal forceFlush stored the batch being sent as well
-  // 1.9.15 (services-b-127): ids this tab delivered or dropped. The stored backlog is shared
+  // 1.9.15: ids this tab delivered or dropped. The stored backlog is shared
   // by every tab of the origin, so each save merges with what is stored; these ids are left
   // out of the merge so a delivered event is not written back.
   private settledIds = new Set<string>();
@@ -265,7 +265,7 @@ export class EventQueue {
 
   /**
    * Check if event is duplicate
-   * Fixed Issue #32: Use content-based hash instead of UUID
+   * Use content-based hash instead of UUID
    */
   private isDuplicateEvent(event: IngestEventPayload): boolean {
     // Create content-based hash from eventName + timestamp + key properties
@@ -293,7 +293,7 @@ export class EventQueue {
   }
 
   /**
-   * Create content-based hash for duplicate detection (Issue #32)
+   * Create content-based hash for duplicate detection
    */
   private createEventHash(event: IngestEventPayload): string {
     const content = [
@@ -342,14 +342,14 @@ export class EventQueue {
   /**
    * Flush the queue: everything that waits now, or with all = false only full batches
    * after the first one.
-   * FIXED (DATA-03): Enhanced protection against concurrent flushes
+   * Enhanced protection against concurrent flushes
    */
   async flush(all = true): Promise<void> {
     if (!this.enabled) return;
-    // FIXED (429): respect the server's Retry-After window instead of hammering it.
+    // Respect the server's Retry-After window instead of hammering it.
     if (Date.now() < this.rateLimitedUntil) return;
     if (all) this.sendThrough = this.queue[this.queue.length - 1] ?? null; // a flush that is running goes on through it too
-    // FIXED (DATA-03): Check both promise and lock for concurrent flush protection
+    // Check both promise and lock for concurrent flush protection
     if (this.flushPromise || this.flushLock) {
       return this.flushPromise || Promise.resolve();
     }
@@ -398,7 +398,7 @@ export class EventQueue {
 
   /**
    * Internal flush implementation
-   * FIXED (CRITICAL-06): Don't remove events from queue until send succeeds
+   * Don't remove events from queue until send succeeds
    */
   private async _flush(): Promise<boolean> {
     // Clear timer
@@ -424,7 +424,7 @@ export class EventQueue {
     const batchSize = Math.min(this.config.batchSize, this.queue.length);
     const events = this.queue.slice(0, batchSize);
 
-    // (HIGH-1): mark this batch as in-flight. sendBatch's fetch uses
+    // Mark this batch as in-flight. sendBatch's fetch uses
     // keepalive:true, so it survives an unload that fires mid-flush — forceFlush
     // reads `inFlight` to avoid re-beaconing the very events this fetch is sending.
     // `inFlight` is always the FRONT `batchSize` of this.queue while flushLock holds
@@ -453,8 +453,8 @@ export class EventQueue {
       if (error instanceof PermanentError) {
         this.recordDrop(events.length, error.status);
         this.forgetUnloadCopies(events);
-        // console.warn, not this.log: a silent drop is the failure mode that let the
-        // 2026-07-13 outage run for 11 days. This must be visible without debug mode.
+        // console.warn, not this.log: a silent drop is data loss that nobody notices,
+        // so this must be visible without debug mode.
         console.warn(
           `[Datalyr Queue] Dropped ${events.length} events — permanent error ${error.status}. ` +
           `${this.droppedEventCount} dropped this session.`
@@ -527,7 +527,7 @@ export class EventQueue {
 
     let splitAfter413 = false;
     try {
-      // 1.9.15 (services-b-135): abort a send that has not answered in SEND_TIMEOUT_MS.
+      // 1.9.15: abort a send that has not answered in SEND_TIMEOUT_MS.
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeout = controller ? setTimeout(() => controller.abort(), SEND_TIMEOUT_MS) : null;
       let response: Response;
@@ -550,7 +550,7 @@ export class EventQueue {
       }
 
       if (response.status === 413 && events.length > 1) {
-        // 1.9.15 (services-b-125): a batch over ingest's size limit is not a bad batch.
+        // 1.9.15: a batch over ingest's size limit is not a bad batch.
         // Send it again in two halves (below, outside this catch) instead of dropping it.
         splitAfter413 = true;
       } else if (!response.ok) {
@@ -569,10 +569,8 @@ export class EventQueue {
         }
 
         // a 403 is NOT permanent — it is server *configuration* state, and it
-        // changes. On 2026-07-13 an allowed_origins regression made ingest reject three
-        // workspaces with 403; the config was fixed 11 days later, but every event sent
-        // in between had already been dropped on the floor by rule below.
-        // Eleven days of data, unrecoverable, with only a debug log to show for it.
+        // changes (the site's origin is not allowed yet, or no longer). Dropping the batch by the
+        // rule below would lose everything sent until the setting is corrected.
         //
         // Treated like 429 instead: park the events offline behind a backoff window, so
         // we neither hammer a rejecting origin ('s real concern) nor discard data
@@ -686,7 +684,7 @@ export class EventQueue {
   }
 
   /**
-   * 1.9.15 (services-b-127): cap a backlog at maxOfflineQueueSize, dropping the OLDEST
+   * 1.9.15: cap a backlog at maxOfflineQueueSize, dropping the OLDEST
    * ordinary events first. Critical events (purchase, lead, …) and the identity events that
    * travel with them are dropped only when nothing else is left to drop. Order is kept.
    */
@@ -787,7 +785,7 @@ export class EventQueue {
       this.log('Network connection lost');
     });
 
-    // 1.9.15 (services-b-127): a terminal forceFlush (pagehide) persists the backlog and
+    // 1.9.15: a terminal forceFlush (pagehide) persists the backlog and
     // empties memory. When the page comes back from the back/forward cache it is NOT
     // reloaded, so memory stayed empty and the persisted events waited for some later
     // page load. Reload them from storage and drain.
@@ -847,9 +845,9 @@ export class EventQueue {
 
   /**
    * Move events to offline queue
-   * Fixed Issue #33: Enforce size limit when adding, not just when saving
-   * FIXED (DATA-03): Added mutex lock to prevent race conditions
-   * FIXED (CRITICAL-06): Can now accept specific events or move entire queue
+   * Enforce size limit when adding, not just when saving
+   * Added mutex lock to prevent race conditions
+   * Can now accept specific events or move entire queue
    */
   private moveToOfflineQueue(events?: IngestEventPayload[]): void {
     // Consent leak fix: do NOT persist for a disabled queue. Without this, an
@@ -866,12 +864,11 @@ export class EventQueue {
     // _flush() has ALREADY spliced these events out of the live queue before calling
     // here, so they would exist in neither queue.
     //
-    // Verified 2026-07-25 that the loss is NOT currently reachable: this method is the
+    // The loss is NOT currently reachable: this method is the
     // only user of offlineQueueLock, its critical section is fully synchronous (push,
     // splice, then a synchronous saveOfflineQueue → storage.set), and JS is
     // single-threaded — so the flag can never be observed set on entry. The path is
-    // dead code today, and the review's "drops the batch on lock contention" is REFUTED
-    // as a live loss path.
+    // dead code today.
     //
     // It is kept and made safe anyway, because it is one `await` away from being live:
     // the moment saveOfflineQueue becomes async (IndexedDB, encrypted-at-rest storage,
@@ -896,7 +893,7 @@ export class EventQueue {
         this.queue = [];
       }
 
-      // Issue #33: Enforce limit here, not just in saveOfflineQueue. 1.9.15: oldest
+      // Enforce limit here, not just in saveOfflineQueue. 1.9.15: oldest
       // ordinary events go first; critical and identity events are kept while any
       // ordinary event is left to drop.
       this.trimOfflineMemory();
@@ -1000,7 +997,7 @@ export class EventQueue {
   }
 
   /**
-   * 1.9.15 (services-b-127): write a backlog to storage without losing another tab's.
+   * 1.9.15: write a backlog to storage without losing another tab's.
    *
    * Every tab of the origin shares one stored key. A plain overwrite let the last tab to
    * save erase the others' parked events. Now the write is the stored list (minus events
@@ -1065,7 +1062,7 @@ export class EventQueue {
       if (!this.held) this.clearOffline();
       return;
     }
-    if (Date.now() < this.rateLimitedUntil) return; // FIXED (429): honor Retry-After window
+    if (Date.now() < this.rateLimitedUntil) return; // honor Retry-After window
     if (this.offlineProcessing) return;
     if (this.offlineQueue.length === 0) return;
     if (!this.networkStatus.isOnline) return;
@@ -1146,9 +1143,8 @@ export class EventQueue {
    * queue health, including events the SDK gave up on.
    *
    * `droppedEvents` is the number this session discarded as permanently rejected
-   * (a 400/401). It exists because a silent drop is precisely the failure mode
-   * that let the 2026-07-13 `allowed_origins` outage run for eleven days looking
-   * exactly like a healthy queue. A non-zero value here means data was lost.
+   * (a 400/401). It exists because a silent drop looks exactly like a healthy
+   * queue. A non-zero value here means data was lost.
    */
   getStats(): {
     queued: number;
@@ -1252,7 +1248,7 @@ export class EventQueue {
    *    backlog) and NEVER storage.remove() on a mere beacon enqueue. Beacon ONLY the LIVE
    *    queue best-effort — NOT the offline backlog: the backlog is already durable and
    *    the next-load drain delivers it exactly once, so beaconing it here too risked a
-   *    delivered-now-AND-re-drained-next-load double-send that, when >6h apart, outlives
+   *    delivered-now-AND-re-drained-next-load double-send that, when days apart, can outlive
    *    ingest's dedup window → a duplicate purchase. The next page load's response-checked
    *    drain (normal fetch, no 64KB cap) is the source of truth and clears the copy.
    *  - Both paths honor rateLimitedUntil (don't beacon/flush into the backoff window).
@@ -1288,7 +1284,7 @@ export class EventQueue {
     this.unloadStored = this.inFlight.length > 0;
 
     // Detach the IN-MEMORY queues synchronously so a second unload event this lifecycle
-    // finds nothing to re-beacon (HIGH-2). The persisted STORAGE copy below is the
+    // finds nothing to re-beacon. The persisted STORAGE copy below is the
     // durable record and is deliberately NOT removed on a successful beacon.
     this.queue = this.queue.slice(0, this.inFlight.length);
     this.offlineQueue = [];
@@ -1315,9 +1311,9 @@ export class EventQueue {
     // beacon ONLY the LIVE queue (never-persisted events from THIS session). The
     // offline backlog is already durable and the next-load drain delivers it once, so
     // beaconing it here would double-send it — and a stale backlog event (e.g. a purchase
-    // parked during an outage) re-drained on a later day lands >6h from the beacon, past
+    // parked during an outage) re-drained much later can land past
     // ingest's dedup window. The live queue's beacon + its own next-load drain both land THIS
-    // session (<6h), so dedup absorbs that pair.
+    // session, so dedup absorbs that pair.
     // Within the 429 window, don't beacon into it — the persisted copy drains next load.
     // No live events: only the backlog remained. No beacon API: the next load sends the copy.
     if (live.length === 0 || Date.now() < this.rateLimitedUntil || !navigator.sendBeacon) {

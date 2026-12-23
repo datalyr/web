@@ -1,5 +1,5 @@
 /**
- * Reddit Pixel, part of dl.pixels.<v>.js (never in dl.js). p18 W2.
+ * Reddit Pixel, part of dl.pixels.<v>.js (never in dl.js).
  *
  * Loaded as Reddit's base code does: a queueing `rdt` stub, then
  * www.redditstatic.com/ads/pixel.js, then rdt('init', <pixel id>) and, when
@@ -11,12 +11,10 @@
  * under Reddit's terms (its _rdt_uuid cookie, the page URL). It is loaded only
  * with marketing consent (Shopify Customer Privacy included), without a DNT /
  * GPC / US opt-out signal, and only for a workspace whose active reddit-ads
- * connection and the Reddit destination gate let ingest send `pixels.reddit`
- * (gate off today). Ingest leaves it out while any Reddit rule redacts URLs.
+ * connection and the Reddit destination gate let ingest send `pixels.reddit`.
+ * Ingest leaves it out while any Reddit rule redacts URLs.
  *
- * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with the postback sender,
- * infra/cloudflare/postback/platforms/reddit-payload.js / reddit-events.js on
- * datalyr/datalyr claude/p17-reddit-sender):
+ * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with the server's sender):
  * - Only events with an active website Reddit rule, under that rule's Reddit
  *   event (ingest derives `events`; conditioned or redacting rules stay
  *   server-side). Reddit counts the two copies once only when the event name

@@ -1,33 +1,30 @@
 /**
- * Pinterest Tag, part of dl.pixels.<v>.js (never in dl.js). V1.1 P18 W1,
- * paired with the Pinterest Conversions API sender (datalyr/datalyr
- * infra/cloudflare/postback/platforms/pinterest.js, P17 D1).
+ * Pinterest Tag, part of dl.pixels.<v>.js (never in dl.js), paired
+ * with the server's Pinterest Conversions API sender.
  *
  * Loaded as Pinterest's base code does: a queueing `pintrk` stub, then
  * s.pinimg.com/ct/core.js, then pintrk('load', <tag id>) and pintrk('page').
  * pintrk('page') is Pinterest's init ping, not a page-visit conversion
  * (Pinterest: only pintrk('track', 'pagevisit') dedups with a server
  * page_visit), so it cannot double count against a server page_visit rule.
- * LIVE-TEST CHECK at switch-on: Ads Manager shows no extra PageVisit events
- * from the Tag on a test site.
  *
  * Conversions go out as
  *   pintrk('track', <tag event>, { event_id, value, currency, order_id })
  * - Only events ingest names in `events` (active website Pinterest rules; rules
  *   with conditions, redaction or server-only money gates stay server-side).
  *   The name there is the Conversions API event_name the sender uses (shared
- *   function on the worker side); the Tag spells it without underscores
+ *   function on the server side); the Tag spells it without underscores
  *   (PINTEREST_TAG_EVENTS).
  * - event_id: the DATALYR event id the SDK generated for track() (the ingested
  *   copy's event_id, which the sender sends). Pinterest keeps the first copy.
  * - order_id only on checkout: the order reference read exactly as the server
- *   reads it (appLovinOrderReference = shared/ids.mjs orderReference).
+ *   reads it (appLovinOrderReference).
  * - value + currency only where ingest says the server sends the event's own
  *   value (`values`), read as the server reads it; a checkout only when it can
  *   be as strong as the server copy (value allowed and above 0).
  * - No personal data from the browser (no em in pintrk('load')).
- * Parity cases: ./pinterest-parity.json (verbatim copy of the worker's
- * postback/tests/__fixtures__/pinterest-pixel-parity.json; sha256 pinned).
+ * Parity cases: ./pinterest-parity.json (verbatim copy of the server's;
+ * sha256 pinned).
  *
  * Other installs: never next to another Pinterest Tag (theme code, GTM, a
  * Shopify app). Checked before loading, and before every send: another
@@ -53,7 +50,7 @@ export interface PinterestPixelConfig {
   currencies?: Record<string, string>;
 }
 
-/** Conversions API event_name → the Tag's spelling (worker shared/pinterest-events.mjs PINTEREST_TAG_EVENT_NAMES). */
+/** Conversions API event_name → the Tag's spelling. */
 export const PINTEREST_TAG_EVENTS: Readonly<Record<string, string>> = Object.freeze({
   checkout: 'checkout', add_to_cart: 'addtocart', lead: 'lead', signup: 'signup',
   page_visit: 'pagevisit', view_category: 'viewcategory', search: 'search', custom: 'custom',

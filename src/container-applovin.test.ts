@@ -4,7 +4,7 @@
  * only with marketing consent and without DNT / GPC / a US opt-out, never next
  * to another AppLovin install, never for page views, only for events a website
  * AppLovin rule maps, and every axon("track") carries the dedupe_id the
- * postback sender puts on the server copy of the same event.
+ * server puts on the server copy of the same event.
  */
 import { createHash, webcrypto } from 'crypto';
 import { TextEncoder as NodeTextEncoder } from 'util';
@@ -45,7 +45,7 @@ const tracks = () => axonCalls().filter((call) => call[0] === 'track');
 /**
  * Network for one test: /container-scripts answers `pixels`; AppLovin's pixel
  * config (b.applovin.com/v1/pixel/config) answers `applovinConfig`, or fails
- * when it is 'fail'. Default: what AppLovin returned live on 2026-10-12.
+ * when it is 'fail'. Default: what AppLovin returns.
  */
 function respond(pixels: Record<string, unknown>,
   applovinConfig: Record<string, unknown> | 'fail' = { autoEmailCapture: true, autoSpaPageView: true }): jest.Mock {
@@ -443,13 +443,13 @@ describe('AppLovin pixel: events', () => {
     // The value is the server's (resolveConversionValue: `value` first), never the
     // subtotal for a web event; the currency the server's (event's, else USD).
     await manager.trackToPixels('purchase', {
-      order_id: 6896206413937, value: 118.5, subtotal: 100, shipping: 8.5, tax: 10, currency: 'eur',
+      order_id: 6000000000001, value: 118.5, subtotal: 100, shipping: 8.5, tax: 10, currency: 'eur',
       items: [{ product_id: 111, variant_id: 222, title: 'Tee', price: 50, quantity: 2 }],
     }, 'evt-purchase');
     expect(tracks()).toEqual([['track', 'purchase', {
-      currency: 'EUR', value: 118.5, shipping: 8.5, tax: 10, transaction_id: '6896206413937',
+      currency: 'EUR', value: 118.5, shipping: 8.5, tax: 10, transaction_id: '6000000000001',
       items: [{ item_id: '111', item_variant_id: '222', item_name: 'Tee', price: 50, quantity: 2 }],
-    }, { dedupe_id: '6896206413937' }]]);
+    }, { dedupe_id: '6000000000001' }]]);
   });
 
   test('value and currency read exactly as the server: first present field, rule currency before USD, no trimming', async () => {
@@ -597,8 +597,8 @@ describe('AppLovin mirrors of the sender contract', () => {
 
   // The examples documented on applovin-payload.js appLovinDedupeId.
   test.each([
-    [{ eventName: 'purchase', transactionId: '6896206413937' }, '6896206413937'],
-    [{ eventName: 'purchase', transactionId: 6896206413937 }, '6896206413937'],
+    [{ eventName: 'purchase', transactionId: '6000000000001' }, '6000000000001'],
+    [{ eventName: 'purchase', transactionId: 6000000000001 }, '6000000000001'],
     [{ eventName: 'purchase', transactionId: 'in_1Q2w3E' }, 'in_1Q2w3E'],
     [{ eventName: 'purchase', transactionId: 'shopify_42' }, 'shopify_42'],
     [{ eventName: 'add_to_cart', eventId: 'evt_7c1b' }, 'evt_7c1b'],

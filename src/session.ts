@@ -13,7 +13,7 @@ export class SessionManager {
   private lastActivity: number = Date.now();
   private SESSION_KEY = 'dl_session_data';
   private activityListeners: Array<{ event: string; handler: EventListener }> = [];
-  private sessionCreationLock = false; // FIXED (DATA-02): Mutex to prevent race conditions
+  private sessionCreationLock = false; // Mutex to prevent race conditions
   // Fired after the session id changes (new session or rotation). Session replay uses it
   // to flush the old id's buffer and start the new id with a full snapshot.
   private sessionChangeListener: ((sessionId: string) => void) | null = null;
@@ -61,10 +61,10 @@ export class SessionManager {
   /**
    * Create a new session
    *
-   * FIXED (DATA-02): Added mutex lock to prevent race conditions
+   * Added mutex lock to prevent race conditions
    */
   createNewSession(): string {
-    // FIXED (DATA-02): Check if session creation already in progress
+    // Check if session creation already in progress
     if (this.sessionCreationLock) {
       // Wait for ongoing session creation
       this.log('Session creation already in progress, returning existing ID');
@@ -89,7 +89,7 @@ export class SessionManager {
       };
 
       this.saveSession();
-      // Issue #25: Increment AFTER session created successfully
+      // Increment AFTER session created successfully
       this.incrementSessionCount();
       this.notifySessionChange();
 
@@ -127,7 +127,7 @@ export class SessionManager {
   /**
    * Rotate session ID (security measure)
    *
-   * FIXED (DATA-05): Called when user identifies to prevent session fixation attacks
+   * Called when user identifies to prevent session fixation attacks
    * Keeps session data but generates new session ID
    */
   rotateSessionId(): string {
@@ -189,7 +189,7 @@ export class SessionManager {
 
   /**
    * Update session activity
-   * FIXED (CRITICAL-04): Check session validity BEFORE updating lastActivity
+   * Check session validity BEFORE updating lastActivity
    * This ensures sessions actually timeout after the configured period
    */
   updateActivity(eventType?: string): void {
@@ -249,7 +249,7 @@ export class SessionManager {
 
   /**
    * End the current session
-   * Fixed Issue #23: Stop activity monitor when session ends
+   * Stop activity monitor when session ends
    */
   endSession(): void {
     if (this.sessionData) {
@@ -258,7 +258,7 @@ export class SessionManager {
     }
     this.sessionId = null;
     this.sessionData = null;
-    // Issue #23: Clean up activity monitor when session ends
+    // Clean up activity monitor when session ends
     this.destroy();
   }
 
@@ -312,7 +312,7 @@ export class SessionManager {
 
   /**
    * Store session attribution
-   * Fixed Issue #24: Use single key instead of one per session
+   * Use single key instead of one per session
    */
   storeAttribution(attribution: Attribution): void {
     storage.set('dl_current_session_attribution', {
@@ -324,8 +324,8 @@ export class SessionManager {
 
   /**
    * Get session attribution
-   * Fixed Issue #24: Use single key instead of one per session
-   * FIXED (CRITICAL-04): Verify session is still active before returning attribution
+   * Use single key instead of one per session
+   * Verify session is still active before returning attribution
    */
   getAttribution(): Attribution | null {
     if (!this.sessionId) return null;

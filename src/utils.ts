@@ -4,10 +4,9 @@ import { IN_APP_HANDOFF_PARAM } from './in-app-handoff';
  */
 
 /**
- * SHA-256 hex digest aligned with the worker's CAPI hashing (cloudflare/
- * postback/core/utils.js `sha256()`). Always lowercases + trims the input
+ * SHA-256 hex digest aligned with the server's conversion API hashing. Always lowercases + trims the input
  * before hashing — Meta's matching requires byte-for-byte identical hashes
- * on the Pixel side and the CAPI server side, and the worker uniformly
+ * on the Pixel side and the CAPI server side, and the server uniformly
  * normalizes everything it hashes (em, ph, fn, ln, external_id, etc).
  *
  * Pixel-side hashes that don't match CAPI hashes silently fail to dedupe,
@@ -266,7 +265,7 @@ function cleanString(data: string): string {
   return data;
 }
 
-// 9.A.4: query-param NAMES whose VALUES are secrets/PII — password-reset tokens,
+// query-param NAMES whose VALUES are secrets/PII — password-reset tokens,
 // OAuth codes, magic-link sessions, emails/phones prefilled into URLs. Events ship
 // `url` / `referrer` / `landingPage` with the FULL query string (sanitizeEventData
 // only strips property KEYS, not URL param values), so /reset?token=…&email=… leaked
@@ -335,7 +334,7 @@ function redactKvPairs(s: string): { out: string; mutated: boolean } {
 }
 
 /**
- * Redact secret/PII param VALUES in a URL (9.A.4). The param NAME is kept
+ * Redact secret/PII param VALUES in a URL. The param NAME is kept
  * (value → `__redacted__`) so funnel steps that match on the param's presence still
  * work; every other param — click IDs (fbclid/gclid/…) and utm_* — survives untouched.
  * Both the query string AND a k=v fragment are rewritten: — OAuth-implicit /
@@ -346,7 +345,7 @@ function redactKvPairs(s: string): { out: string; mutated: boolean } {
  * shape. Returns the input unchanged when nothing sensitive matched or on any parse
  * failure — redaction must never break tracking.
  */
-// 1.9.15 (services-b-132): path segments that name a one-time secret follow one of these
+// 1.9.15: path segments that name a one-time secret follow one of these
 // words (`/reset/<token>`, `/verify-email/<token>`, `/invite/<code>`).
 const SECRET_PATH_MARKERS = new Set([
   'reset', 'reset-password', 'password-reset', 'resetpassword', 'password',
@@ -366,7 +365,7 @@ function looksLikeToken(seg: string): boolean {
 }
 
 /**
- * 1.9.15 (services-b-132): redact path segments that carry personal data or one-time
+ * 1.9.15: redact path segments that carry personal data or one-time
  * secrets before they leave the browser. An email (`/u/jane@x.com`), a JWT anywhere, and
  * a token-shaped segment right after a secret marker (`/reset/<token>`) become
  * `__redacted__`. Product, article and order paths are left as they are.
@@ -621,7 +620,7 @@ export function getReferrerData(): Record<string, any> {
 
   try {
     const url = new URL(referrer);
-    // 9.A.4: the referrer can be our own /reset?token=… or an OAuth callback —
+    // The referrer can be our own /reset?token=… or an OAuth callback —
     // redact secret/PII param values before they're stamped onto the event.
     return {
       referrer: redactUrl(referrer),

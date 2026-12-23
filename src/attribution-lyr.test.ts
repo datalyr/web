@@ -1,4 +1,4 @@
-// 11-track-links P1-4 — `lyr` must survive a UTM-less landing.
+// `lyr` must survive a UTM-less landing.
 //
 // `lyr` is the Datalyr tracking-link tag: the one attribution parameter the
 // product itself tells customers to put on a URL, and the key every Track
@@ -10,10 +10,9 @@
 // persisted either.
 //
 // It only ever failed for RETURNING visitors: a first-time visitor has no
-// stored touch for the fallback to replace `current` with. That is why prod
-// measured 3 losses out of 96 tagged landings (3.1%) rather than 96 — and why
-// no test caught it. The edge worker's own buildDestination emits exactly this
-// URL shape (`?lyr=` alone) when a link defines no UTMs.
+// stored touch for the fallback to replace `current` with. That is why
+// no test caught it. A tracking link that defines no UTMs lands with exactly this
+// URL shape (`?lyr=` alone).
 //
 // iOS (AttributionManager.swift) and React Native persist `lyr`
 // unconditionally; these cases pin web to the same behaviour.
@@ -26,7 +25,7 @@ function withUrl(search: string) {
   window.history.replaceState({}, '', `/landing${search}`);
 }
 
-describe('11-track-links P1-4 — lyr persistence', () => {
+describe('lyr persistence', () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();

@@ -5,7 +5,7 @@
  * without DNT / GPC / a US opt-out, never next to another Snap install, and
  * every snaptr('track') carries client_dedup_id = the event id the Snapchat
  * sender puts on the server copy (cases: src/pixels/snapchat-parity.json, a
- * verbatim copy of the worker's postback/tests/__fixtures__/snapchat-pixel-parity.json).
+ * verbatim copy of the server's).
  */
 import { ContainerManager } from './container';
 import { PIXELS_GLOBAL, pixelIdFields } from './destination-pixels';
@@ -16,7 +16,7 @@ import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-/** sha256 of snapchat-parity.json; the worker's postback/tests/snapchat-pixel-parity.test.js pins the same value. */
+/** sha256 of snapchat-parity.json; the server's test pins the same value. */
 const PARITY_SHA256 = '39e5a00a124c8be346f9105ad7a237733c5c092874429bed70c74a165356ecfa';
 
 const PIXEL: string = parity.pixel_id;
@@ -257,8 +257,8 @@ describe('Snap Pixel: other installs', () => {
   });
 });
 
-describe('Snap dedup parity (snapchat-parity.json, verbatim from the worker)', () => {
-  test('the fixture is byte-identical to the worker copy (sha256 pinned on both sides)', () => {
+describe('Snap dedup parity (snapchat-parity.json, verbatim from the server)', () => {
+  test('the fixture is byte-identical to the server copy (sha256 pinned on both sides)', () => {
     const bytes = readFileSync(join(__dirname, 'pixels', 'snapchat-parity.json'));
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(PARITY_SHA256);
   });

@@ -21,7 +21,7 @@ export const PIXELS_GLOBAL = 'DatalyrPixels';
 export const PIXELS_API = 1;
 /**
  * Platforms the module serves. Pinterest, Reddit, Microsoft UET, GA4 and
- * Snapchat are registered ahead of their modules (p18): until each one's
+ * Snapchat are registered ahead of their modules: until each one's
  * src/pixels/<p>.ts lands, the Container never starts it and the module
  * answers 'blocked' / false for it.
  */

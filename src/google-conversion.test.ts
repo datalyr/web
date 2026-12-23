@@ -1,7 +1,6 @@
 /**
- * Google Ads browser conversion (V1.1 P18 W6). The parity cases are
- * ./google-transaction-id-cases.json, a BYTE-FOR-BYTE copy of datalyr/datalyr
- * infra/cloudflare/postback/tests/fixtures/google-transaction-id-cases.json,
+ * Google Ads browser conversion. The parity cases are
+ * ./google-transaction-id-cases.json, a BYTE-FOR-BYTE copy of the server's,
  * whose test runs the real Data Manager sender over the same cases (pattern:
  * ./pixels-id-contract.test.ts, here with one shared file). Update both together.
  */
@@ -12,7 +11,7 @@ import { ContainerManager } from './container';
 import { googleConversionAccounts, googleConversionParams, googleTransactionId } from './google-conversion';
 
 const FIXTURE = join(__dirname, 'google-transaction-id-cases.json');
-// Pinned in the server test too (postback/tests/google-transaction-id.test.js).
+// The server's test pins the same value.
 const FIXTURE_SHA256 = '3c4f9a61ba8179e21514cc2968b1307dc91c2edf2b6cd20a75fe6ee92471316b';
 const { cases } = JSON.parse(readFileSync(FIXTURE, 'utf8')) as {
   cases: Array<{ name: string; data: Record<string, unknown>; order_paths: string[] | null; event_id: string; expected: string; browser: string | null }>;

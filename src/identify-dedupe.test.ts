@@ -1,12 +1,11 @@
-// WEB-20 / WEB-21 — redundant-identify suppression, and one event per
+// redundant-identify suppression, and one event per
 // auto-identification instead of two.
 //
 // Web never got the suppression the mobile SDKs received in iOS 2.1.10 /
 // RN 1.7.15, so a SPA calling identify() in a route effect re-emitted an
 // unchanged identity on every navigation. Separately, the auto-identify path
 // emitted `$auto_identify` AND then called identify() → `$identify`, ~1ms
-// apart with the same email: production on workspace f6260736 showed a perfect
-// 379 / 379 / 379 split ($identify / $auto_identify / visitors) over 7 days.
+// apart with the same email.
 
 // `export {}` makes this file a MODULE. Without it TypeScript treats a test file
 // with no top-level import/export as a global script, and `SdkModule` /
@@ -54,7 +53,7 @@ function captureEvents(instance: any): string[] {
   return seen;
 }
 
-describe('WEB-20 — redundant identify suppression', () => {
+describe('redundant identify suppression', () => {
   beforeEach(() => {
     localStorage.clear();
     delete (window as any).datalyr;
@@ -178,7 +177,7 @@ describe('WEB-20 — redundant identify suppression', () => {
   });
 });
 
-describe('WEB-21 — auto-identify emits one event, not two', () => {
+describe('auto-identify emits one event, not two', () => {
   beforeEach(() => {
     localStorage.clear();
     delete (window as any).datalyr;
@@ -212,9 +211,7 @@ describe('WEB-21 — auto-identify emits one event, not two', () => {
   });
 
   it('$auto_identify is no longer emitted anywhere in the SDK', async () => {
-    // Guard against reintroduction: nothing on the platform ever read this
-    // event (grepped across app/, lib/, all workers and all Tinybird pipes),
-    // while prod carried 6,197 of them in 30 days.
+    // Guard against reintroduction: nothing ever read this event.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { readFileSync } = require('fs');
     const source = readFileSync(`${__dirname}/index.ts`, 'utf8');

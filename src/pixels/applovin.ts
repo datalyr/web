@@ -16,16 +16,14 @@
  * AppLovin's excluded countries (decided by ingest from the request), and only
  * for a workspace that connected AppLovin.
  *
- * WHAT DATALYR SENDS THROUGH IT (owner decisions 2026-10-12, KEEP IN SYNC with
- * the postback sender, infra/cloudflare/postback/platforms/applovin-payload.js):
+ * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with the server's sender):
  * - Only events the workspace has an active website AppLovin rule for, under
  *   the name that rule sends. Ingest derives the map (`events`) from the rules;
  *   rules with property conditions are left to the server. Unmapped events are
  *   not sent.
  * - Page views (ingest always maps `pageview` → page_view; the server sender
  *   no longer sends page_view except for restricted lead-gen accounts, which
- *   never get this pixel). axon("init") sends NO page view (checked live,
- *   2026-10-12), so the Container sends the LANDING page view of each full page
+ *   never get this pixel). axon("init") sends NO page view, so the Container sends the LANDING page view of each full page
  *   load exactly once, dedupe_id = that page view's DATALYR event_id. SPA page
  *   views only when AppLovin's own pixel will not: its config
  *   (b.applovin.com/v1/pixel/config, fetched once per page) has
@@ -127,7 +125,7 @@ export function appLovinOrderReference(properties: any): string | undefined {
     || own('charge') || firstText(properties, ['charge', 'charge_id', 'payment_intent', 'checkout_id']);
 }
 
-/** The `dedupe_id` (applovin-payload.js appLovinDedupeId, contract of 2026-10-12). */
+/** The `dedupe_id`, the same as the server copy's. */
 export function appLovinDedupeId(input: { eventName?: string; eventId?: string; transactionId?: unknown; orderId?: unknown }): string | undefined {
   const reference = appLovinText(input.transactionId) || appLovinText(input.orderId);
   if (lowerText(input.eventName) === 'purchase' && reference) return reference;

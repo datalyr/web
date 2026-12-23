@@ -72,7 +72,7 @@ function stubShopifyAnswers(opts: {
   };
 }
 
-/** The `_cmp` Server-Timing value Shopify sends with the page (observed on example-store.com). */
+/** The `_cmp` Server-Timing value Shopify sends with the page. */
 // jsdom has no getEntriesByType; defined per test and removed in afterEach.
 function stubServerTimingConsent(description: string): void {
   Object.defineProperty(performance, 'getEntriesByType', {
@@ -180,7 +180,7 @@ describe('waitForShopifyConsent: false (merchant does not wait for Shopify conse
   test('no answer yet in the Server-Timing value (3.AMPS): released after the wait', async () => {
     mockNetwork({ waitForShopifyConsent: false });
     stubShopifyNeverAnswers();
-    stubServerTimingConsent('3.AMPS_GB_yBwjGjLGQe2j2oBUU9SleA_%7B%7D');
+    stubServerTimingConsent('3.AMPS_GB_AAAAAAAAAAAAAAAAAAAAAA_%7B%7D');
     const enqueue = await boot();
     await new Promise((resolve) => setTimeout(resolve, 40));
     await settle();
@@ -287,7 +287,7 @@ describe('Shopify cart pairing report', () => {
     expect(enqueue.mock.calls.some((call: any[]) => call[0].event_name === '$shopify_cart')).toBe(false);
   });
 
-  // a real order (2026-09-24): one page view, an add to cart
+  // One page view, an add to cart
   // through the store's cart widget 8s later, straight to checkout. The cart
   // reported at page load was not the cart the order came from.
   const WIDGET_CART = 'Wdgt9Y6FdVrLgn7ZJ5mpqZ0iXy';

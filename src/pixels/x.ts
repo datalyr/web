@@ -1,5 +1,5 @@
 /**
- * X Pixel, part of dl.pixels.<v>.js (never in dl.js). CHECKLIST Phase 3.2b.
+ * X Pixel, part of dl.pixels.<v>.js (never in dl.js).
  *
  * Loaded exactly as X's base code does: a queueing `twq` stub (version 1.1),
  * static.ads-twitter.com/uwt.js, then twq('config', <pixel id>), which is what
@@ -13,8 +13,7 @@
  * whose active x-ads connection and the X destination gate let ingest send
  * `pixels.x`.
  *
- * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with the postback sender,
- * infra/cloudflare/postback/platforms/x-payload.js on the worker branch):
+ * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with the server's sender):
  * - Only events with an active website X rule, under that rule's X Event ID
  *   (ingest derives `events` from the rules; conditioned rules stay server-side).
  *   Page views are never sent as events: twq('config') counts them.
@@ -31,8 +30,8 @@
  *   rule's from ingest's `currencies`, else USD; no trimming). One the
  *   sender's /^[A-Z]{3}$/ check rejects means the server skips the whole
  *   conversion, so the browser sends nothing either.
- * - A PURCHASE only when it can be as strong as the server copy (owner
- *   decision 2026-10-12): its trigger is in `values` and its value is above 0.
+ * - A PURCHASE only when it can be as strong as the server copy:
+ *   its trigger is in `values` and its value is above 0.
  *   Anything less is left to the server (which may also skip it: zero value,
  *   money authority, renewals; ingest leaves rules with gates the browser
  *   cannot evaluate out of `events`).

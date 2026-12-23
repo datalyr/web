@@ -1,5 +1,5 @@
 /**
- * D1 — Stripe Payment Link auto-decoration (syncStripePaymentLinks).
+ * Stripe Payment Link auto-decoration (syncStripePaymentLinks).
  *
  * The method is private on the Datalyr class and normally runs inside
  * initializeAsync(); full init() drags in network/container/encryption, so —

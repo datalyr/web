@@ -4,15 +4,15 @@
  * An ad tapped inside Instagram / Facebook / TikTok opens in the app's own webview,
  * whose cookie jar is separate from Safari/Chrome. When the person then taps the app's
  * "Open in Safari/Chrome", the real browser opens whatever URL is in the address bar and
- * starts as a brand-new visitor, so the ad click and the purchase never meet (88.5% of
- * click-bearing visitors arrive in an in-app browser, measured 2026-09-18).
+ * starts as a brand-new visitor, so the ad click and the purchase never meet. Most
+ * visitors who tap an ad arrive in an in-app browser.
  *
  * So while we run INSIDE an in-app browser we keep a short-lived token in the address
  * bar (`?_dl_h=<visitor>.<time>`), refreshed while the page is open. Whenever the person
  * opens the page in their real browser, the URL already carries it and that browser
  * continues as the same visitor. No banner, no prompt, nothing visible on the page.
  *
- * This is NOT the old raw `_dl_vid` (removed  because a shared link merged
+ * This is NOT the old raw `_dl_vid` (removed because a shared link merged
  * unrelated people). What makes it safe:
  *   - it expires: both browsers are on the same device and clock, so a token older than
  *     IN_APP_HANDOFF_MAX_AGE_MS (2 minutes) is refused. A link pasted into a chat later does
@@ -35,7 +35,7 @@ export const IN_APP_HANDOFF_MAX_AGE_MS = 2 * 60 * 1000;
 export const IN_APP_HANDOFF_REFRESH_MS = 30 * 1000;
 const IN_APP_HANDOFF_CLOCK_SKEW_MS = 60 * 1000;
 
-// Same tokens as the server-side label (datalyr-v2 infra/cloudflare/lib/browser-context.js).
+// Same tokens as the server-side label.
 const IN_APP_BROWSER_RE = /Instagram|\bFBAN\/|\bFBAV\/|FB_IAB|FBIOS|\bFB4A\b|musical_ly|BytedanceWebview|\bTikTok\b|trill_|Snapchat|\[Pinterest\/|\bPinterest\/(?!0\.)|LinkedInApp|\bTwitter(?:Android|for iPhone)?\b|\bLine\/|MicroMessenger|\bBarcelona\b|\bGSA\/|\bReddit\/|;\s*wv\)/i;
 // Link-preview renderers and crawlers carry the app's name but are not a person in a webview.
 const NOT_A_VISITOR_RE = /bot\b|crawler|spider|preview|facebookexternalhit|\+https?:\/\//i;

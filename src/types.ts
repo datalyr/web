@@ -98,7 +98,7 @@ export interface DatalyrConfig {
   platform?: 'shopify' | 'checkoutchamp' | 'generic';
   checkoutChampDomains?: string[];
 
-  // Stripe Payment Links auto-decoration (D1).
+  // Stripe Payment Links auto-decoration.
   // - stripePaymentLinks: default ON. Stamps `client_reference_id=<visitor_id>` (and
   //   `prefilled_email` for identified users, standard privacy mode only) onto <a> links
   //   whose host is exactly buy.stripe.com (or a configured custom payment-link domain),

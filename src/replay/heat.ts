@@ -12,9 +12,6 @@
  *   {t:'scroll', ts, path, y_pct_max, ph}
  *   {t:'snap', ts, path, vw, snapshot}
  * `path` is always the origin-less pathname: no query, no fragment.
- *
- * Contract: datalyr-v2 docs/implementation/session-replay-2026-09-26/CHECKLIST.md
- * ("Heat mode" under Interfaces).
  */
 import { snapshot } from 'rrweb-snapshot';
 import { replayHash } from '../replay-loader';

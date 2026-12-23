@@ -1,11 +1,10 @@
-// WEB-23 / WEB-24 — a 403 must not silently destroy the batch.
+// A 403 must not silently destroy the batch.
 //
-// FSR-55 classed every 4xx except 408 as PERMANENT and dropped the batch. That is
+// Every 4xx except 408 used to be PERMANENT and dropped the batch. That is
 // right for 400 (malformed) and 401 (bad key), but a 403 from ingest means
-// "origin not allowed" — server *configuration* state, which changes. On
-// 2026-07-13 an allowed_origins regression 403'd three workspaces; the config was
-// fixed 11 days later, and every event sent in between had already been dropped
-// on the floor behind a debug-gated log line.
+// "origin not allowed" — server *configuration* state, which changes.
+// Every event sent until the setting was corrected was lost, behind a
+// debug-gated log line.
 
 export {};
 
@@ -50,7 +49,7 @@ function stubFetch(status: number) {
   return calls;
 }
 
-describe('WEB-23 — 403 parks events instead of dropping them', () => {
+describe('403 parks events instead of dropping them', () => {
   let warn: jest.SpyInstance;
 
   beforeEach(() => {
@@ -77,7 +76,7 @@ describe('WEB-23 — 403 parks events instead of dropping them', () => {
   });
 
   it('backs off after a 403 instead of hammering the rejecting origin', async () => {
-    // FSR-55's concern was real — a rejected origin must not be retried in a
+    // A rejected origin must not be retried in a
     // tight loop. Parking must come WITH a backoff window.
     const calls = stubFetch(403);
     const q = makeQueue();
@@ -95,7 +94,7 @@ describe('WEB-23 — 403 parks events instead of dropping them', () => {
   });
 
   it('still drops a genuinely permanent 400, and counts it', async () => {
-    // The narrowing must not neuter FSR-55: a malformed payload will never be
+    // The narrowing must not go too far: a malformed payload will never be
     // accepted, so parking it forever would head-of-line-block the queue.
     stubFetch(400);
     const q = makeQueue();
@@ -122,8 +121,7 @@ describe('WEB-23 — 403 parks events instead of dropping them', () => {
   });
 
   it('surfaces a drop without debug mode', async () => {
-    // The 2026-07-13 outage was invisible because the only signal was a
-    // debug-gated log. A drop is data loss and must warn unconditionally.
+    // The only signal used to be a debug-gated log. A drop is data loss and must warn unconditionally.
     stubFetch(400);
     const q = makeQueue({ debug: false });
 
@@ -149,7 +147,7 @@ describe('WEB-23 — 403 parks events instead of dropping them', () => {
   });
 });
 
-describe('WEB-24 — offline-queue lock never loses a batch', () => {
+describe('offline-queue lock never loses a batch', () => {
   beforeEach(() => {
     localStorage.clear();
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);

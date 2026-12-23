@@ -1,5 +1,5 @@
 /**
- * W13: the getters read the identity / session / attribution / queue managers that
+ * The getters read the identity / session / attribution / queue managers that
  * init() creates, so calling one before init() threw a TypeError into the caller
  * (for example a checkout handler calling getStripeMetadata() before the snippet ran
  * init()). They now warn once and return the empty value, like the tracking methods.

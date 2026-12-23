@@ -11,7 +11,7 @@
  */
 import type { DatalyrConfig, HeatmapsRemoteConfig, ReplayRemoteConfig } from './types';
 
-/** Subset of DatalyrConfig the worker may deliver via the config envelope. */
+/** Subset of DatalyrConfig the server may deliver via the config envelope. */
 export interface SdkRemoteConfig {
   autoIdentify?: boolean;
   autoIdentifyForms?: boolean;
@@ -70,8 +70,8 @@ export interface SdkRemoteConfig {
   first_party_modules?: boolean;
   // google_tag_gateway: load gtag.js through the customer domain (/gtg/<ID>/?id=<ID>) (first-party.ts).
   google_tag_gateway?: boolean;
-  // FX-126 (remote only, never folded into DatalyrConfig, so init() cannot turn it
-  // on): keep a DATALYR-signed Klaviyo link token for the session. Off by default.
+  // Remote only, never folded into DatalyrConfig, so init() cannot turn it
+  // on: keep a DATALYR-signed Klaviyo link token for the session. Off by default.
   klaviyoSessionToken?: boolean;
 }
 
@@ -104,7 +104,7 @@ const REMOTE_KEYS: ReadonlyArray<keyof SdkRemoteConfig> = [
  * default at init() and are therefore never `undefined` — a naive
  * "fill-if-undefined" would silently ignore the dashboard for them.
  *
- * No-op when there's no remote config (older worker / container disabled /
+ * No-op when there's no remote config (older server / container disabled /
  * failed fetch) — built-in defaults then stand.
  */
 export function applyRemoteConfig(

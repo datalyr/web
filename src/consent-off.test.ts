@@ -85,7 +85,7 @@ async function visit(tool?: string, steps: [Step, Step | null] = [[false, false]
   const sent: any[] = [];
   global.fetch = jest.fn(async (url: string, init?: any) => {
     if (String(url).includes('/container-scripts')) {
-      return { ok: true, status: 200, json: async () => ({ scripts: [], pixels: { meta: { enabled: true, pixel_id: '1045217738333459' } }, config: { autoIdentify: true, ...OTHERS } }) };
+      return { ok: true, status: 200, json: async () => ({ scripts: [], pixels: { meta: { enabled: true, pixel_id: '1000000000000001' } }, config: { autoIdentify: true, ...OTHERS } }) };
     }
     if (init?.body) sent.push(...(JSON.parse(init.body).batch ?? JSON.parse(init.body).events ?? []));
     return { ok: true, status: 200, json: async () => ({}), text: async () => '' };

@@ -88,9 +88,8 @@ export function extraLinkSignalsRemembered(workspaceId: string, now: number = Da
 }
 
 /**
- * The switches ingest reads together with consent_tools, in one query
- * (infra/cloudflare/ingest/sdk-config-flags.js, SDK_CONFIG_FLAG_KEYS). Other remote
- * keys (app_click_signals, klaviyoSessionToken, ...) come from elsewhere and prove nothing.
+ * The switches ingest reads together with consent_tools, in one query.
+ * Other remote keys (app_click_signals, klaviyoSessionToken, ...) come from elsewhere and prove nothing.
  */
 const SAME_READ_SWITCHES = [
   'fast_first_pageview', 'extra_link_signals', 'browser_bot_drop', 'meta_pixel_watch',

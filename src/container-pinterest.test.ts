@@ -4,9 +4,8 @@
  * core.js, pintrk('load') + pintrk('page')), only with marketing consent,
  * never next to another Pinterest install, and every pintrk('track') carries
  * the event_id the Pinterest sender puts on the server copy (cases:
- * src/pixels/pinterest-parity.json, a verbatim copy of the worker's
- * postback/tests/__fixtures__/pinterest-pixel-parity.json; sha256 pinned on
- * both sides).
+ * src/pixels/pinterest-parity.json, a verbatim copy of the server's; sha256
+ * pinned on both sides).
  */
 import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
@@ -17,7 +16,7 @@ import { createPixelsModule } from './pixels';
 import { PINTEREST_TAG_EVENTS, PINTEREST_TAG_SCRIPT, pinterestEventParameters, pinterestTagOnPage } from './pixels/pinterest';
 import parity from './pixels/pinterest-parity.json';
 
-/** Same value as the worker's postback/tests/pinterest-pixel-parity.test.js FIXTURE_SHA256. */
+/** The server's test pins the same value. */
 const FIXTURE_SHA256 = '9ebb3480323efa36540188da8e539d046a22daacb17687decba0321ba0d4363f';
 const TAG = '2612345678901';
 const EVENTS = { purchase: 'checkout', product_added: 'add_to_cart', signup: 'signup', pageview: 'page_visit', bad: 'not_a_name' };
@@ -165,7 +164,7 @@ describe('Pinterest parity with the Conversions API sender (pinterest-parity.jso
   });
 
   test.each(parity.cases.filter((c: any) => c.expected.browser !== false).map((c: any) => [c.name, c]))('%s', (_name, c: any) => {
-    // Ingest hands the Tag the sender's event_name (the worker test proves that half).
+    // Ingest hands the Tag the sender's event_name (the server test proves that half).
     const name = c.expected.event_name;
     expect(PINTEREST_TAG_EVENTS[name]).toBe(c.expected.tag_event);
     const params = pinterestEventParameters({

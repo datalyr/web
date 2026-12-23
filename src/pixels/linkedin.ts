@@ -1,5 +1,5 @@
 /**
- * LinkedIn Insight Tag, part of dl.pixels.<v>.js (never in dl.js). CHECKLIST Phase 4.x.
+ * LinkedIn Insight Tag, part of dl.pixels.<v>.js (never in dl.js).
  *
  * Loaded as LinkedIn's base code does: `window._linkedin_partner_id = <pid>`,
  * the id pushed to `window._linkedin_data_partner_ids`, a queueing `lintrk`
@@ -14,8 +14,8 @@
  * for a workspace whose active linkedin-ads connection and the LinkedIn
  * destination gate let ingest send `pixels.linkedin`.
  *
- * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with ingest's
- * infra/cloudflare/ingest/linkedin-pixel.js and the postback LinkedIn sender):
+ * WHAT DATALYR SENDS THROUGH IT (KEEP IN SYNC with ingest and
+ * the server's LinkedIn sender):
  * - Only events ingest lists in `events` (DATALYR name -> the paired Insight Tag
  *   conversion id). LinkedIn keeps the Insight Tag copy and DISCARDS the
  *   Conversions API copy when both share an eventId, and the Insight Tag has no

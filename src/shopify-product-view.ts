@@ -42,7 +42,7 @@ function absoluteUrl(value: string | null): string | null {
 
 /**
  * The product view on a Shopify product page, shaped like the pixel's
- * view_item (infra/shopify/extensions/datalyr-pixel productFields), or null
+ * view_item (the Shopify app pixel's product fields), or null
  * when this is not a product page or the page carries no usable product data.
  */
 export function readShopifyProductView(win: any, doc: Document): Record<string, unknown> | null {

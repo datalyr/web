@@ -32,13 +32,13 @@ jobs:
       - run: npm test -- --ci
       - run: node --test scripts/*.test.js
       - run: npm run build
-      # The deployable dl.js bundles live in datalyr/datalyr; here the check
-      # covers this package's freshly built dist/.
+      # Checks this package's freshly built dist/. The served dl.js, which adds the
+      # script-tag bootstrap, is built and checked elsewhere.
       - name: Bundle guard (bootstrap, version, no rrweb in the core bundle)
         run: npm run build:check:dist
       # Package tarball for publishing off a laptop: `npm pack` (no prepack
       # script, so it packs the dist/ built above) plus sha256 of the tarball
-      # and of the two side modules uploaded to R2 at release time.
+      # and of the two side modules served next to dl.js.
       - name: Pack tarball and checksums
         id: pack
         run: |

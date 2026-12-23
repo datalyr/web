@@ -7,33 +7,33 @@ import {
   shopifyPageConfiguresTikTokAppPixel,
 } from './container';
 
-const PIXEL = '1045217738333459';
-const GOOGLE_TAG = 'G-WSYJCRME4P';
-const TIKTOK_CODE = 'DAN3HEJC77U719D2B0H0';
+const PIXEL = '1000000000000001';
+const GOOGLE_TAG = 'G-TEST123456';
+const TIKTOK_CODE = 'TESTPIXELCODE0000001';
 
-// Entries trimmed from real storefronts' content_for_header (Shopify's inline
+// Entries in the shape of a storefront's content_for_header (Shopify's inline
 // web-pixels bootstrap). Each `configuration` is a JSON document serialized as
 // a string inside the JS object literal; the Google app nests one more level.
 function fbAppEntry(pixelId: string): string {
-  return String.raw`{"id":"2046230576","configuration":"{\"pixel_id\":\"` + pixelId
+  return String.raw`{"id":"1001","configuration":"{\"pixel_id\":\"` + pixelId
     + String.raw`\",\"pixel_type\":\"facebook_pixel\"}","eventPayloadVersion":"v1","runtimeContext":"OPEN","scriptVersion":"96420dbe9ea96c426a1b7f364f977719","type":"APP","apiClientId":2329312,"privacyPurposes":["ANALYTICS","MARKETING","SALE_OF_DATA"]}`;
 }
 function googleAppEntry(tagIds: string[]): string {
   const ids = tagIds.map((id) => String.raw`\\\"` + id + String.raw`\\\"`).join(',');
-  return String.raw`{"id":"299434074","configuration":"{\"config\":\"{\\\"google_tag_ids\\\":[` + ids
-    + String.raw`],\\\"target_country\\\":\\\"US\\\",\\\"gtag_events\\\":[{\\\"type\\\":\\\"page_view\\\",\\\"action_label\\\":\\\"G-WSYJCRME4P\\\"}],\\\"enable_monitoring_mode\\\":false}\"}","eventPayloadVersion":"v1","runtimeContext":"OPEN","scriptVersion":"a3321ca85cf5aaf6b57585fcd8d67b3a","type":"APP","apiClientId":1780363,"privacyPurposes":[]}`;
+  return String.raw`{"id":"1002","configuration":"{\"config\":\"{\\\"google_tag_ids\\\":[` + ids
+    + String.raw`],\\\"target_country\\\":\\\"US\\\",\\\"gtag_events\\\":[{\\\"type\\\":\\\"page_view\\\",\\\"action_label\\\":\\\"G-TEST123456\\\"}],\\\"enable_monitoring_mode\\\":false}\"}","eventPayloadVersion":"v1","runtimeContext":"OPEN","scriptVersion":"a3321ca85cf5aaf6b57585fcd8d67b3a","type":"APP","apiClientId":1780363,"privacyPurposes":[]}`;
 }
 function tiktokAppEntry(code: string, apiClientId = 4383523): string {
-  return String.raw`{"id":"2776596528","configuration":"{\"pixelCode\":\"` + code
+  return String.raw`{"id":"1003","configuration":"{\"pixelCode\":\"` + code
     + String.raw`\"}","eventPayloadVersion":"v1","runtimeContext":"STRICT","scriptVersion":"22e92c2ad45662f435e4801458fb78cc","type":"APP","apiClientId":` + apiClientId + '}';
 }
-const OTHER_APP_ENTRY = String.raw`{"id":"2785902640","configuration":"{\"workspaceId\":\"4uC8H8OMn0\",\"ingestUrl\":\"https:\/\/ingest.datalyr.com\"}","eventPayloadVersion":"v1","runtimeContext":"STRICT","scriptVersion":"c13fc9e2d4a88a12e52f914500f62e6f","type":"APP","apiClientId":244540211201}`;
+const OTHER_APP_ENTRY = String.raw`{"id":"1004","configuration":"{\"workspaceId\":\"wsTest0001\",\"ingestUrl\":\"https:\/\/ingest.datalyr.com\"}","eventPayloadVersion":"v1","runtimeContext":"STRICT","scriptVersion":"c13fc9e2d4a88a12e52f914500f62e6f","type":"APP","apiClientId":244540211201}`;
 // Same pixel id, different pixel type: must not trigger companion mode.
 const LOOKALIKE_ENTRY = String.raw`{"id":"1","configuration":"{\"pixel_id\":\"${PIXEL}\",\"pixel_type\":\"tiktok_pixel\"}","runtimeContext":"STRICT","type":"APP","apiClientId":1}`;
 
 function addShopifyPixelsConfig(entries: string[]): void {
   const script = document.createElement('script');
-  script.text = '(function(){var wpmLoader=function(){};wpmLoader({shopId: 70509658160,'
+  script.text = '(function(){var wpmLoader=function(){};wpmLoader({shopId: 10000000001,'
     + 'storefrontBaseUrl: "https://example.shop",surface: "storefront-renderer",'
     + 'enabledBetaFlags: ["0fa89373"],webPixelsConfigList: [' + entries.join(',') + '],'
     + 'isMerchantRequest: false,effectiveTopLevelDomain: ""});})();';
@@ -105,13 +105,13 @@ describe('Shopify app pixel detection', () => {
   afterEach(resetPage);
 
   test('reads apiClientId, runtime and the parsed configuration of each web pixel', () => {
-    addShopifyPixelsConfig([OTHER_APP_ENTRY, tiktokAppEntry(TIKTOK_CODE), fbAppEntry(PIXEL), googleAppEntry([GOOGLE_TAG, 'AW-727142071'])]);
+    addShopifyPixelsConfig([OTHER_APP_ENTRY, tiktokAppEntry(TIKTOK_CODE), fbAppEntry(PIXEL), googleAppEntry([GOOGLE_TAG, 'AW-123456789'])]);
     const entries = readShopifyWebPixelsConfig();
     expect(entries.map((e) => [e.apiClientId, e.runtimeContext])).toEqual([
       [244540211201, 'STRICT'], [4383523, 'STRICT'], [2329312, 'OPEN'], [1780363, 'OPEN'],
     ]);
     expect(entries[1].configuration).toEqual({ pixelCode: TIKTOK_CODE });
-    expect(JSON.parse(entries[3].configuration.config).google_tag_ids).toEqual([GOOGLE_TAG, 'AW-727142071']);
+    expect(JSON.parse(entries[3].configuration.config).google_tag_ids).toEqual([GOOGLE_TAG, 'AW-123456789']);
   });
 
   test('Meta: facebook_pixel with the same pixel id only', () => {
@@ -125,9 +125,9 @@ describe('Shopify app pixel detection', () => {
   });
 
   test('Google & YouTube: our tag id among google_tag_ids (or the legacy pixel_id) of apiClientId 1780363', () => {
-    addShopifyPixelsConfig([googleAppEntry(['G-OTHER', 'AW-727142071'])]);
+    addShopifyPixelsConfig([googleAppEntry(['G-OTHER', 'AW-123456789'])]);
     expect(shopifyPageConfiguresGoogleAppTag(GOOGLE_TAG)).toBe(false);
-    expect(shopifyPageConfiguresGoogleAppTag('AW-727142071')).toBe(true);
+    expect(shopifyPageConfiguresGoogleAppTag('AW-123456789')).toBe(true);
     const legacy = String.raw`{"id":"1","configuration":"{\"config\":\"{\\\"pixel_id\\\":\\\"G-LEGACY\\\",\\\"gtag_events\\\":[]}\"}","runtimeContext":"OPEN","type":"APP","apiClientId":1780363}`;
     const otherApp = googleAppEntry([GOOGLE_TAG]).replace('"apiClientId":1780363', '"apiClientId":42');
     addShopifyPixelsConfig([legacy, otherApp]);
@@ -295,7 +295,7 @@ describe('Meta companion mode on Shopify', () => {
     await companionManager();
 
     let result: string[] | undefined;
-    const pending = manager!.trackToPixels('view_content', { content_ids: ['8087288315952'] }, 'vc-1')
+    const pending = manager!.trackToPixels('view_content', { content_ids: ['8000000000001'] }, 'vc-1')
       .then((sent) => { result = sent; });
     await jest.advanceTimersByTimeAsync(1000);
     expect(result).toBeUndefined();
@@ -316,7 +316,7 @@ describe('Meta companion mode on Shopify', () => {
     const oursAt = commands.findIndex((c) => c[0] === 'trackSingle');
     expect(initAt).toBeGreaterThanOrEqual(0);
     expect(oursAt).toBeGreaterThan(initAt);
-    expect(commands[oursAt]).toEqual(['trackSingle', PIXEL, 'ViewContent', { content_ids: ['8087288315952'] }, { eventID: 'vc-1' }]);
+    expect(commands[oursAt]).toEqual(['trackSingle', PIXEL, 'ViewContent', { content_ids: ['8000000000001'] }, { eventID: 'vc-1' }]);
   });
 
   test('once fbevents has loaded, readiness comes from its pixel state', async () => {
@@ -595,7 +595,7 @@ describe('Google & YouTube and TikTok companion mode on Shopify', () => {
 
   test('Google app with our tag: no gtag.js, no config/page_view; events mirror with send_to once the app configured the tag', async () => {
     jest.useFakeTimers();
-    addShopifyPixelsConfig([googleAppEntry([GOOGLE_TAG, 'AW-727142071'])]);
+    addShopifyPixelsConfig([googleAppEntry([GOOGLE_TAG, 'AW-123456789'])]);
     mockConfig({ google: { enabled: true, tag_id: GOOGLE_TAG } });
     manager = new ContainerManager({ workspaceId: 'ws', platform: 'shopify' });
     await manager.init();
