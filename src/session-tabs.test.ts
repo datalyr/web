@@ -30,7 +30,7 @@ describe('sessions across tabs', () => {
 
   function openTab(visitorId: string | null = null): SessionManager {
     const tab = new SessionManager();
-    if (visitorId) tab.setVisitorIdProvider(() => visitorId, () => visitorId);
+    if (visitorId) (tab.setVisitorIdProvider as any)(() => visitorId, () => visitorId);
     tabs.push(tab);
     return tab;
   }
