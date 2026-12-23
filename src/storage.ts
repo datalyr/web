@@ -269,8 +269,9 @@ class SafeStorage implements StorageWrapper {
       const decrypted = await dataEncryption.decrypt(encryptedData);
       return decrypted;
 
-    } catch (error) {
-      console.warn('[Datalyr Storage] Failed to decrypt:', key, error);
+    } catch {
+      // Expected after the visitor id changed on another subdomain: the value was written
+      // under the old id's key and cannot be read any more.
       return defaultValue;
     }
   }
