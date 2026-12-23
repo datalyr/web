@@ -103,13 +103,13 @@ export class EventQueue {
   private flushLock = false; // Mutex to prevent race conditions
   private offlineQueueLock = false; // Separate lock for offline queue operations
   private offlineProcessing = false; // re-entrancy guard for processOfflineQueue
-  private sendRest = false; // forceFlush: also send what does not fill a batch
+  private sendThrough: IngestEventPayload | null = null; // flush: send up to this event, also without a full batch
   private inFlight: IngestEventPayload[] = []; // batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
-  private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
+  private enabled = true; // when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
   private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
   private pageEvents = new WeakSet<IngestEventPayload>(); // events queued by this page (not loaded from storage)
   private consentCheck?: () => boolean; // live consent gate re-evaluated at DRAIN time (not just the latched `enabled`)
-  private rateLimitedUntil = 0; // FIXED (429): skip flush/drain until the server's Retry-After window passes
+  private rateLimitedUntil = 0; // skip flush/drain until the server's Retry-After window passes
   // permanent drops used to be invisible — a debug-gated log line and
   // nothing else, so a run of refusals looked identical to a healthy queue. Counted
   // here and exposed via getStats() so a drop is at least observable.
@@ -259,7 +259,7 @@ export class EventQueue {
 
     // Check if we should flush
     if (this.shouldFlush(eventName)) {
-      this.flush();
+      this.flush(false);
     }
   }
 
@@ -327,26 +327,28 @@ export class EventQueue {
       if (this.batchTimer) {
         clearTimeout(this.batchTimer);
       }
-      this.batchTimer = setTimeout(() => this.flush(), 1000);
+      this.batchTimer = setTimeout(() => this.flush(false), 1000);
       return false;
     }
 
     // Set normal batch timer if not already set
     if (!this.batchTimer) {
-      this.batchTimer = setTimeout(() => this.flush(), this.config.flushInterval);
+      this.batchTimer = setTimeout(() => this.flush(false), this.config.flushInterval);
     }
 
     return false;
   }
 
   /**
-   * Flush the queue
+   * Flush the queue: everything that waits now, or with all = false only full batches
+   * after the first one.
    * Enhanced protection against concurrent flushes
    */
-  async flush(): Promise<void> {
+  async flush(all = true): Promise<void> {
     if (!this.enabled) return;
     // Respect the server's Retry-After window instead of hammering it.
     if (Date.now() < this.rateLimitedUntil) return;
+    if (all) this.sendThrough = this.queue[this.queue.length - 1] ?? null; // a flush that is running goes on through it too
     // Check both promise and lock for concurrent flush protection
     if (this.flushPromise || this.flushLock) {
       return this.flushPromise || Promise.resolve();
@@ -359,6 +361,7 @@ export class EventQueue {
       this.flushPromise = this.flushFullBatches();
       await this.flushPromise;
     } finally {
+      this.sendThrough = null;
       this.flushPromise = null;
       this.flushLock = false;
     }
@@ -374,7 +377,8 @@ export class EventQueue {
     while (more) {
       const delivered = await this._flush();
       more = delivered && this.enabled && this.networkStatus.isOnline &&
-        this.queue.length >= (this.sendRest ? 1 : this.config.batchSize) && Date.now() >= this.rateLimitedUntil;
+        (this.queue.length >= this.config.batchSize || (!!this.sendThrough && this.queue.includes(this.sendThrough))) &&
+        Date.now() >= this.rateLimitedUntil;
     }
   }
 
@@ -817,7 +821,7 @@ export class EventQueue {
   private startPeriodicFlush(): void {
     this.periodicFlushInterval = setInterval(() => {
       if (this.queue.length > 0) {
-        this.flush();
+        this.flush(false);
       }
       // also drain persisted offline events (including failed critical
       // events that enqueue() parked here) on every tick — not only on an 'online'
@@ -1058,7 +1062,7 @@ export class EventQueue {
       if (!this.held) this.clearOffline();
       return;
     }
-    if (Date.now() < this.rateLimitedUntil) return; // FIXED (429): honor Retry-After window
+    if (Date.now() < this.rateLimitedUntil) return; // honor Retry-After window
     if (this.offlineProcessing) return;
     if (this.offlineQueue.length === 0) return;
     if (!this.networkStatus.isOnline) return;
@@ -1264,12 +1268,7 @@ export class EventQueue {
       // everything parked.
       if (Date.now() < this.rateLimitedUntil) return;
       // A phone may end a hidden tab without another event: leave nothing waiting.
-      this.sendRest = true;
-      try {
-        await this.flush();
-      } finally {
-        this.sendRest = false;
-      }
+      await this.flush();
       await this.processOfflineQueue();
       return;
     }
@@ -1417,6 +1416,7 @@ export class EventQueue {
    * PII-bearing events that were parked before the user opted out).
    */
   clearOffline(): void {
+    this.clears++;
     this.offlineQueue = [];
     storage.remove(this.OFFLINE_QUEUE_KEY);
     storage.remove(this.SENT_KEY);
