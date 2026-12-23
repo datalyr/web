@@ -55,7 +55,13 @@ export function copyArgument(value: any, depth = 0, copies: Map<any, any> = new 
   if (proto !== null && Object.getPrototypeOf(proto) !== null) return value; // Date, element, class instance
   const out: Record<string, any> = {};
   copies.set(value, out);
-  for (const key of Object.keys(value)) out[key] = copyArgument(value[key], depth + 1, copies);
+  for (const key of Object.keys(value)) {
+    try {
+      out[key] = copyArgument(value[key], depth + 1, copies);
+    } catch {
+      // a getter that throws: leave this property out
+    }
+  }
   return out;
 }
 
