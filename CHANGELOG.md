@@ -2,7 +2,7 @@
 
 ## 1.12.0
 
-Fixes for reliability, and for the source a visitor came from. No public method or option was removed. Three groups change numbers in reports (the visitor's source, sessions, country domains); they are named first.
+Fixes for reliability, and for the source a visitor came from. No public method or option was removed. Four groups change numbers in reports (the visitor's source, sessions, country domains, emails as user ids); they are named first.
 
 **Changes numbers**
 
@@ -13,6 +13,7 @@ Fixes for reliability, and for the source a visitor came from. No public method 
 - `getAttribution()` and `setAttribution()` use the visit's stored source after a route change, a reload or a return from payment. (#66)
 - Sessions: a tab left open no longer starts a session every 30 minutes, and several tabs of one visitor share one session. Expect fewer, longer sessions. (#64)
 - Country domains such as `.com.tr`, `.com.ua` and `.co.ke`, and hosting platforms such as `vercel.app`, are known. Visitors there keep one id across subdomains, and a visit from another such site keeps its source. (#70)
+- Sites that use emails as user ids and have logins count fewer new visitors: a logout and a new login no longer make another one on every page. (#60)
 
 **Events that were lost, doubled or stuck**
 
@@ -30,7 +31,7 @@ Fixes for reliability, and for the source a visitor came from. No public method 
 
 **Identity, consent and pixels**
 
-- After a logout, the next user who logs in is still known on the next page. When the visitor id changed on another subdomain, a stored email and the stored traits can no longer be read: the visitor is unknown until the next `identify()`. Before, the encrypted text was sent as the `user_id`. Sites with emails as user ids and logins count fewer new visitors. (#60)
+- After a logout, the next user who logs in is still known on the next page. When the visitor id changed on another subdomain, a stored email and the stored traits can no longer be read: a visitor whose user id is an email is unknown until the next `identify()`. Before, the encrypted text was sent as that visitor's `user_id`. (#60)
 - `autoIdentify`: requests keep working after an opt-out; an API answer with several email addresses identifies nobody; more ordinary forms are read. (#67)
 - `destroy()` or a refusal while session replay is still loading stops it. (#71)
 - The package holds the licenses of the open source code in the session replay recorder. (#78)
