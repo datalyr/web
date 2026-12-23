@@ -22,6 +22,18 @@ describe('getRegistrableDomain (FSR-47)', () => {
       .not.toBe(getRegistrableDomain('www.google.co.uk'));
   });
 
+  test.each([
+    ['www.shop.com.tr', 'shop.com.tr'], ['shop.com.tr', 'shop.com.tr'], ['a.shop.co.ke', 'shop.co.ke'],
+    ['www.shop.com.ua', 'shop.com.ua'], ['www.shop.org.ng', 'shop.org.ng'],
+    ['my-shop.myshopify.com', 'my-shop.myshopify.com'], ['app-git-main.vercel.app', 'app-git-main.vercel.app'],
+  ])('%s → %s', (host, registrable) => {
+    expect(getRegistrableDomain(host)).toBe(registrable);
+  });
+
+  test.each([['www.shop.de', 'shop.de'], ['go.shop.co', 'shop.co'], ['app.shop.io', 'shop.io']])('%s → %s, as before', (host, registrable) => {
+    expect(getRegistrableDomain(host)).toBe(registrable);
+  });
+
   test('localhost and IPs are returned unchanged', () => {
     expect(getRegistrableDomain('localhost')).toBe('localhost');
     expect(getRegistrableDomain('192.168.1.10')).toBe('192.168.1.10');
