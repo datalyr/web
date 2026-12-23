@@ -150,6 +150,8 @@ class Datalyr {
   private shopifyConsentHandler?: EventListener; // Shopify visitorConsentCollected (9.A.1; removed in destroy)
   private shopifyConsentUnresolvable = false; // loadFeatures failed or never yielded customerPrivacy → stop fail-closing
   private outboundDisposer?: () => void;        // tears down the CC outbound-link observer/listener
+  private stampedStripeIds = new Set<string>();     // visitor ids and emails written into Stripe links on this
+  private stampedStripeEmails = new Set<string>();  //   page: also recognises a copy the page made of a link
   private restampStripeLinks?: () => void;      // re-runs the link stamping after the visitor changed
   private stripeLinksDisposer?: (unstamp?: boolean) => void;     // tears down the Stripe Payment Link observer/listener
   private stripeSessionWatcher?: StripeSessionWatcher; // observes Checkout Session ids (server-created sessions)
@@ -1513,7 +1515,11 @@ class Datalyr {
     this.attribution?.forgetSeenTwclid();
     this.session.createNewSession();
     this.syncReplay();
-    this.restampStripeLinks?.(); // the links must not keep the previous user's id and email
+    try {
+      this.restampStripeLinks?.(); // the links must not keep the previous user's id and email
+    } catch (error) {
+      this.log('Stripe link update failed:', error);
+    }
     this.log('User reset');
   }
 
@@ -2384,7 +2390,8 @@ class Datalyr {
     }
 
     const hostList = Array.from(hosts);
-    const matchesPaymentLinkHost = (href: string): boolean => {
+    const matchesPaymentLinkHost = (href: unknown): boolean => {
+      if (typeof href !== "string") return false; // a link inside an SVG has an object here
       // This runs for every link on the page: a cheap check before parsing the URL.
       const lower = href.toLowerCase();
       if (!hostList.some((h) => lower.includes(h))) return false;
@@ -2411,42 +2418,37 @@ class Datalyr {
       return typeof email === "string" && email ? email : null;
     };
 
-    // What we wrote, per element. A value of ours follows the current visitor (logout, another
-    // login); a value the site wrote is never touched.
-    const stamped = new WeakMap<Element, { ref?: string; email?: string }>();
+    // A value of ours follows the current visitor (logout, another login); a value the site
+    // wrote is never touched. An email is ours on the link we put it on, or next to an id of ours.
+    const ids = this.stampedStripeIds;
+    const emails = this.stampedStripeEmails;
+    const emailOn = new WeakMap<Element, string>();
 
-    const removeOurs = (params: URLSearchParams, ours: { ref?: string; email?: string } | undefined): boolean => {
-      let removed = false;
-      if (ours?.ref && params.get("client_reference_id") === ours.ref) {
-        params.delete("client_reference_id");
-        removed = true;
-      }
-      if (ours?.email && params.get("prefilled_email") === ours.email) {
-        params.delete("prefilled_email");
-        removed = true;
-      }
-      return removed;
+    /** Remove our values, except the given ones. */
+    const removeOurs = (el: Element, params: URLSearchParams, keepId: string | null, keepEmail: string | null): boolean => {
+      const id = params.get("client_reference_id");
+      const email = params.get("prefilled_email");
+      const ourId = !!id && ids.has(id);
+      const ourEmail = !!email && (emailOn.get(el) === email || (ourId && emails.has(email)));
+      const dropId = ourId && id !== keepId;
+      const dropEmail = ourEmail && email !== keepEmail;
+      if (dropId) params.delete("client_reference_id");
+      if (dropEmail) params.delete("prefilled_email");
+      return dropId || dropEmail;
     };
 
     const stampLink = (anchor: HTMLAnchorElement) => {
-      if (!anchor.href || !matchesPaymentLinkHost(anchor.href)) return;
+      if (!matchesPaymentLinkHost(anchor.href)) return;
       // Every write re-checks: a dashboard setting arriving later on the page can still say no.
       if (!this.shouldTrack() || !this.consentAllowsMarketing()) return;
       try {
         const u = new URL(anchor.href, window.location.href);
         const vid = getClientReferenceId();
         const email = getPrefilledEmail();
-        const before = stamped.get(anchor);
-        const ours: { ref?: string; email?: string } = { ...before };
-        let mutated = false;
-        if (before && (before.ref !== vid || before.email !== (email ?? undefined))) {
-          mutated = removeOurs(u.searchParams, before);
-          delete ours.ref;
-          delete ours.email;
-        }
+        let mutated = removeOurs(anchor, u.searchParams, vid, email);
         if (vid && !u.searchParams.get("client_reference_id")) {
           u.searchParams.set("client_reference_id", vid);
-          ours.ref = vid;
+          ids.add(vid);
           mutated = true;
         }
         if (
@@ -2456,13 +2458,11 @@ class Datalyr {
         ) {
           // URL API percent-encodes automatically.
           u.searchParams.set("prefilled_email", email);
-          ours.email = email;
+          emails.add(email);
+          emailOn.set(anchor, email);
           mutated = true;
         }
-        if (mutated) {
-          anchor.href = u.toString();
-          stamped.set(anchor, ours);
-        }
+        if (mutated) anchor.href = u.toString();
       } catch {
         // Ignore malformed URLs — don't break the page.
       }
@@ -2473,9 +2473,9 @@ class Datalyr {
       if (!vid) return;
       document.querySelectorAll("stripe-pricing-table, stripe-buy-button").forEach((el) => {
         const value = el.getAttribute("client-reference-id");
-        if (!value || (value !== vid && value === stamped.get(el)?.ref)) {
+        if (!value || (value !== vid && ids.has(value))) {
           el.setAttribute("client-reference-id", vid);
-          stamped.set(el, { ref: vid });
+          ids.add(vid);
         }
       });
     };
@@ -2488,19 +2488,16 @@ class Datalyr {
     /** Consent withdrawn: take our values out of the links again. */
     const unstampAll = () => {
       document.querySelectorAll("a[href], stripe-pricing-table, stripe-buy-button").forEach((el) => {
-        const ours = stamped.get(el);
-        if (!ours) return;
         try {
-          if (el.tagName === "A") {
+          if (el.tagName !== "A") {
+            if (ids.has(el.getAttribute("client-reference-id") ?? "")) el.removeAttribute("client-reference-id");
+          } else if (matchesPaymentLinkHost((el as HTMLAnchorElement).href)) {
             const u = new URL((el as HTMLAnchorElement).href);
-            if (removeOurs(u.searchParams, ours)) (el as HTMLAnchorElement).href = u.toString();
-          } else if (el.getAttribute("client-reference-id") === ours.ref) {
-            el.removeAttribute("client-reference-id");
+            if (removeOurs(el, u.searchParams, null, null)) (el as HTMLAnchorElement).href = u.toString();
           }
         } catch {
           // the page changed the link meanwhile
         }
-        stamped.delete(el);
       });
     };
 
