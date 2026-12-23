@@ -2,12 +2,12 @@
 
 ## 1.12.0
 
-Fixes for reliability, and for the source a visitor came from. No public method or option was removed. Two groups change numbers in reports; they are named first.
+Fixes for reliability, and for the source a visitor came from. No public method or option was removed. Three groups change numbers in reports (the visitor's source, sessions, country domains); they are named first.
 
 **Changes numbers**
 
 - The visitor's source: `document.referrer` counts only for the page a visitor opened. Before, a route change on a single-page site, a script that cleaned the address, or a reload replaced the ad click with "google / organic" or "facebook / social". Expect more events with their paid source and fewer "organic", "social" and "referral" ones. (#66)
-- Coming back from a payment or sign-in page (Stripe, PayPal, Shopify checkout, Paddle, Google sign-in and similar) is no longer a new "referral". A first visit that starts from such a page counts as "direct". (#66)
+- Coming back from a payment or sign-in page (Stripe, PayPal, Shopify checkout, Paddle, Google sign-in and similar) is no longer a new source ("referral", or "google / organic" for Google sign-in). A first visit that starts from such a page counts as "direct". (#66)
 - Plain `?source=`, `?medium=` and `?campaign=` no longer override `utm_*`. On a link inside the site they label that event only. (#66)
 - Referrer domains are matched exactly (`climbing.com` was named "bing"), and a click from OpenAI Ads has the source `openai`. (#66)
 - `getAttribution()` and `setAttribution()` use the visit's stored source after a route change, a reload or a return from payment. (#66)
@@ -16,21 +16,21 @@ Fixes for reliability, and for the source a visitor came from. No public method 
 
 **Events that were lost, doubled or stuck**
 
-- Leaving a page: the batch being sent is stored and sent by beacon, and an event already sent that way is not sent again days later. The SDK no longer listens to `beforeunload`. (#61)
-- Many events at once are sent without waiting for the next timer. `flush()` and a tab that goes to the background send everything that waits. A batch over the 1 MB limit is split. While nothing can be sent, at most 2,000 events wait in memory (10,000 while sending works). `Retry-After` given as a date is honoured. (#62)
+- Leaving a page: the batch being sent is stored, and sent by beacon when its request would end with the page. A stored copy of an event already sent that way is dropped after six days instead of being counted twice (new `localStorage` key `dl_dl_offline_sent`). The SDK no longer listens to `beforeunload`. (#61)
+- Many events at once are sent without waiting for the next timer. `flush()` and a tab that goes to the background send everything that waits. A batch over the 1 MB limit is split. While nothing can be sent, at most 2,000 events wait in memory (10,000 while sending works). A single event over about 1 MB is dropped. `Retry-After` given as a date is honoured, and a pause is at most one hour. (#62)
 - A batch waiting for its next try is not sent any more after `optOut()` or a withdrawal of consent. (#68)
-- Dates, `Set`, `Map` and `BigInt` values arrive as text, list and object; objects that link to each other no longer freeze the page. One event takes at most 10,000 values. (#63)
+- Dates, `Set`, `Map` and `BigInt` values arrive as text, list and object; objects that link to each other no longer freeze the page. One event takes at most 10,000 values; what is cut reads `[Too large]` or `[Circular]`. (#63)
 
 **Pages that broke**
 
 - The SDK loads and works where the browser blocks storage or cookies, and keeps working when storage is full, also at page load. (#58)
-- `trackAppDownloadClick()` always opens the store: also for visitors who are not tracked, before `init()`, and when sending hangs. A visitor who refused marketing no longer carries an ad click id into the Play Store link. (#59)
+- `trackAppDownloadClick()` always opens the store: also for visitors who are not tracked, before `init()`, and when sending hangs. A visitor who refused marketing no longer carries an ad click id into the Play Store link, and a `referrer` already in your link is kept. (#59)
 - `flush()`, `startNewSession()` and `setAttribution()` no longer throw before `init()`. `setAttribution()` waits for consent instead of storing without it. (#69)
-- Stripe helpers: live streams are left alone, and payment links follow the current visitor after a logout. (#65)
+- Stripe helpers: live streams are left alone, and payment links follow the current visitor after a logout. Withdrawing marketing consent removes the visitor id and email from Stripe links on the page. (#65)
 
 **Identity, consent and pixels**
 
-- The stored user survives a logout followed by another login, and a visitor id that changed on another subdomain. (#60)
+- After a logout, the next user who logs in is still known on the next page. When the visitor id changed on another subdomain, a stored email and the stored traits can no longer be read: the visitor is unknown until the next `identify()`. Before, the encrypted text was sent as the `user_id`. Sites with emails as user ids and logins count fewer new visitors. (#60)
 - `autoIdentify`: requests keep working after an opt-out; an API answer with several email addresses identifies nobody; more ordinary forms are read. (#67)
 - `destroy()` or a refusal while session replay is still loading stops it. (#71)
 - The package holds the licenses of the open source code in the session replay recorder. (#78)
