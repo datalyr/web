@@ -1597,7 +1597,7 @@ class Datalyr {
    * Set attribution manually
    */
   setAttribution(attribution: Partial<Attribution>): void {
-    const current = this.attribution.currentAttribution(attribution);
+    const current = this.attribution.currentAttribution(attribution ?? {});
     const merged = { ...current, ...attribution } as Attribution;
     // M6: actually make this affect events. Previously it only wrote a session key that
     // NOTHING in the event path reads, so setAttribution() was a silent no-op. Route it
