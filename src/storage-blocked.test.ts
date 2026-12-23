@@ -101,6 +101,18 @@ describe('storage full', () => {
     expect(storage.get('dl_x')).toBeNull();
   });
 
+  test('full when the page loads: stored values are read, and removed for good', async () => {
+    window.localStorage.setItem('dl_dl_x', 'old');
+    window.localStorage.setItem('dl_dl_y', 'secret');
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    const { storage } = load();
+    expect(storage.getString('dl_x')).toBe('old');
+    storage.remove('dl_y');
+    expect(window.localStorage.getItem('dl_dl_y')).toBeNull();
+    expect(storage.set('dl_x', 'new')).toBe(false);
+    expect(storage.getString('dl_x')).toBe('new');
+  });
+
   test('what another tab stores later is not hidden by the refused value', () => {
     const { storage } = load();
     storage.set('dl_x', 'old');
