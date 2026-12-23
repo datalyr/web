@@ -591,7 +591,7 @@ const REFERRER_SOURCES: Record<string, string[]> = {
   youtube: ['youtube.com', 'youtu.be'],
   tiktok: ['tiktok.com'],
   reddit: ['reddit.com'],
-  pinterest: ['pinterest.com'],
+  pinterest: ['pinterest.com', 'pinterest.com.au', 'pinterest.com.mx'],
   bing: ['bing.com'],
   yahoo: ['yahoo.com'],
   duckduckgo: ['duckduckgo.com'],
@@ -617,7 +617,8 @@ export function detectReferrerSource(hostname: string): string {
 // Payment pages and sign-in pages a visitor returns from. The visit was going on before,
 // so they are never where it came from.
 const RETURN_HOSTS = [
-  'checkout.stripe.com', 'pay.stripe.com', 'billing.stripe.com', 'link.com', 'paypal.com',
+  'checkout.stripe.com', 'buy.stripe.com', 'pay.stripe.com', 'billing.stripe.com', 'invoice.stripe.com',
+  'hooks.stripe.com', 'link.com', 'paypal.com',
   'checkout.shopify.com', 'shop.app', 'myshopify.com', 'pay.google.com', 'checkout.paddle.com', 'buy.paddle.com',
   'accounts.google.com', 'accounts.youtube.com', 'appleid.apple.com', 'login.microsoftonline.com',
   'login.live.com', 'auth0.com', 'oauth.telegram.org'
