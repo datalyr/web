@@ -38,14 +38,30 @@ export interface HeldCall {
   landing?: boolean;
 }
 
-/** Copy arrays and plain objects, so a later change by the page does not reach a held call. */
-export function copyArgument(value: any, depth = 0): any {
+/**
+ * Copy arrays and plain objects, so a later change by the page does not reach a held call.
+ * Each object is copied once: objects that link to each other must not multiply.
+ */
+export function copyArgument(value: any, depth = 0, copies: Map<any, any> = new Map()): any {
   if (!value || typeof value !== 'object' || depth > 10) return value;
-  if (Array.isArray(value)) return value.map((item) => copyArgument(item, depth + 1));
+  if (copies.has(value)) return copies.get(value);
+  if (Array.isArray(value)) {
+    const list: any[] = [];
+    copies.set(value, list);
+    for (const item of value) list.push(copyArgument(item, depth + 1, copies));
+    return list;
+  }
   const proto = Object.getPrototypeOf(value);
   if (proto !== null && Object.getPrototypeOf(proto) !== null) return value; // Date, element, class instance
   const out: Record<string, any> = {};
-  for (const key of Object.keys(value)) out[key] = copyArgument(value[key], depth + 1);
+  copies.set(value, out);
+  for (const key of Object.keys(value)) {
+    try {
+      out[key] = copyArgument(value[key], depth + 1, copies);
+    } catch {
+      // a getter that throws: leave this property out
+    }
+  }
   return out;
 }
 

@@ -145,66 +145,122 @@ function isSensitiveKey(key: string): boolean {
   return SENSITIVE_KEY_COMPOUNDS.some(c => normalized.includes(c));
 }
 
+// The most values taken from one event. A page object passed by accident (window, a
+// framework event) links to so many others that copying them all freezes the tab.
+const MAX_EVENT_VALUES = 10_000;
+
+interface CleanState {
+  left: number; // values still allowed
+  parents: any[]; // the objects around the current value, to spot a loop
+  keepAll: boolean; // super properties: only make the values sendable
+}
+
 /**
  * Sanitize event data (remove sensitive keys, DOM elements, functions)
  */
-export function sanitizeEventData(data: any, maxDepth = 5, currentDepth = 0): any {
-  if (currentDepth >= maxDepth) return '[Max depth reached]';
+export function sanitizeEventData(data: any, maxDepth = 5): any {
+  return cleanValue(data, maxDepth, { left: MAX_EVENT_VALUES, parents: [], keepAll: false });
+}
+
+/**
+ * Super properties as they can be sent: dates as text, no loops. Unlike sanitizeEventData
+ * it removes no keys and shortens no text.
+ */
+export function sendableProperties(data: Record<string, any>): Record<string, any> {
+  return cleanValue(data, 20, { left: MAX_EVENT_VALUES, parents: [], keepAll: true });
+}
+
+/** Browser objects: nothing in them is event data. */
+function isPageObject(value: any): boolean {
+  if (typeof value === 'function') return true;
+  try {
+    return (typeof Node !== 'undefined' && value instanceof Node) || value.window === value;
+  } catch {
+    return true; // another site's window refuses every read
+  }
+}
+
+function cleanValue(data: any, depthLeft: number, state: CleanState): any {
+  if (state.left-- <= 0) return '[Too large]';
+  if (depthLeft <= 0) return '[Max depth reached]';
   if (data === null || data === undefined) return data;
 
-  // Remove DOM elements and functions
-  if (
-    (typeof Element !== 'undefined' && data instanceof Element) ||
-    (typeof Document !== 'undefined' && data instanceof Document) ||
-    typeof data === 'function'
-  ) {
-    return '[Removed]';
+  if (typeof data === 'bigint') return data.toString();
+  if (typeof data === 'string') return state.keepAll ? data : cleanString(data);
+  if (typeof data !== 'object' && typeof data !== 'function') return data;
+
+  if (isPageObject(data)) return state.keepAll ? undefined : '[Removed]';
+  if (Object.prototype.toString.call(data) === '[object Date]') {
+    return Number.isFinite(+data) ? new Date(+data).toISOString() : null;
   }
+  if (state.parents.includes(data)) return '[Circular]';
 
-  // Handle arrays
-  if (Array.isArray(data)) {
-    return data.map(item => sanitizeEventData(item, maxDepth, currentDepth + 1));
-  }
+  state.parents.push(data);
+  try {
+    if (typeof Set !== 'undefined' && data instanceof Set) data = Array.from(data);
+    else if (typeof Map !== 'undefined' && data instanceof Map) {
+      const entries: Record<string, any> = {};
+      data.forEach((value: any, key: any) => { entries[String(key)] = value; });
+      data = entries;
+    }
 
-  // Handle objects
-  if (typeof data === 'object') {
-    const sanitized: Record<string, any> = {};
-
-    for (const key in data) {
-      if (Object.prototype.hasOwnProperty.call(data, key)) {
-        // Skip sensitive keys (whole-token match — see SENSITIVE_KEY_WORDS)
-        if (isSensitiveKey(key)) {
-          const value = data[key];
-          if (!(key === IP_V4_TOKEN_KEY && typeof value === 'string' && IP_V4_TOKEN_SHAPE.test(value))) continue;
+    if (Array.isArray(data)) {
+      const list: any[] = [];
+      for (let i = 0; i < data.length; i++) {
+        list.push(cleanValue(data[i], depthLeft - 1, state));
+        if (state.left <= 0 && i < data.length - 1) {
+          list.push('[Too large]');
+          break;
         }
+      }
+      return list;
+    }
 
-        // Sanitize value recursively
-        sanitized[key] = sanitizeEventData(data[key], maxDepth, currentDepth + 1);
+    const entries: Array<[string, any]> = [];
+    for (const key in data) {
+      if (entries.length >= state.left) break;
+      if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
+      let value: any;
+      try {
+        value = data[key];
+      } catch {
+        continue; // a getter that throws
+      }
+      // Skip sensitive keys (whole-token match — see SENSITIVE_KEY_WORDS)
+      if (!state.keepAll && isSensitiveKey(key) &&
+          !(key === IP_V4_TOKEN_KEY && typeof value === 'string' && IP_V4_TOKEN_SHAPE.test(value))) continue;
+      entries.push([key, value]);
+    }
+    // Plain values first, so a long list before `value` and `currency` cannot use up the
+    // room for them. The order of the keys stays.
+    const sanitized: Record<string, any> = {};
+    for (const [key] of entries) sanitized[key] = undefined;
+    for (const nested of [false, true]) {
+      for (const [key, value] of entries) {
+        if ((typeof value === 'object' && value !== null) === nested) sanitized[key] = cleanValue(value, depthLeft - 1, state);
       }
     }
-
     return sanitized;
+  } finally {
+    state.parents.pop();
+  }
+}
+
+function cleanString(data: string): string {
+  // Truncate very long strings
+  if (data.length > 1000) {
+    return data.slice(0, 1000) + '...[truncated]';
   }
 
-  // Handle strings
-  if (typeof data === 'string') {
-    // Truncate very long strings
-    if (data.length > 1000) {
-      return data.slice(0, 1000) + '...[truncated]';
-    }
-
-    // redact only UNAMBIGUOUS JWTs — base64url '{"...' header always starts with
-    // 'eyJ'. The old rules redacted ANY 3-dot-segment string ('www.google.com' → so every
-    // 3-label referrer_host became '[Redacted]'; '1.7.1' semver too) and ANY 32+-char hex
-    // string (md5/order IDs, pre-hashed emails, and — critically — 32-hex customer user
-    // IDs on the $alias path, which silently wrote user_id='[Redacted]' into
-    // visitor_user_links, collapsing those users). Credential-bearing KEYS are already
-    // dropped above, so the bare-hex value heuristic was net-negative and is removed.
-    if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(data)) { // JWT
-      return '[Redacted]';
-    }
-
-    return data;
+  // redact only UNAMBIGUOUS JWTs — base64url '{"...' header always starts with
+  // 'eyJ'. The old rules redacted ANY 3-dot-segment string ('www.google.com' → so every
+  // 3-label referrer_host became '[Redacted]'; '1.7.1' semver too) and ANY 32+-char hex
+  // string (md5/order IDs, pre-hashed emails, and — critically — 32-hex customer user
+  // IDs on the $alias path, which silently wrote user_id='[Redacted]' into
+  // visitor_user_links, collapsing those users). Credential-bearing KEYS are already
+  // dropped above, so the bare-hex value heuristic was net-negative and is removed.
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(data)) { // JWT
+    return '[Redacted]';
   }
 
   return data;
@@ -398,7 +454,7 @@ export function deepMerge(target: any, ...sources: any[]): any {
   if (isObject(target) && isObject(source)) {
     for (const key in source) {
       if (isObject(source[key])) {
-        if (!target[key]) Object.assign(target, { [key]: {} });
+        if (!isObject(target[key])) Object.assign(target, { [key]: {} });
         deepMerge(target[key], source[key]);
       } else {
         Object.assign(target, { [key]: source[key] });
