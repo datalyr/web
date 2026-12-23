@@ -21,7 +21,7 @@ Track your website with DATALYR and see which channel, campaign and ad drove eve
 
 ## Install
 
-Use **one** of these two options. If you load both, one visitor gets two `visitor_id` values.
+Use **one** of these two options, not both.
 
 **Script tag** (no build step):
 
