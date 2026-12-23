@@ -102,6 +102,47 @@ describe('a visitor answers while a batch waits for its next try', () => {
     expect(sent.slice(1)).toEqual([[later.event_id]]);
   });
 
+  describe.each([429, 403])('refused while a request is on its way, then the server answers %i', (code) => {
+    let answer!: () => void;
+    const holdNext = () => (global.fetch as jest.Mock).mockImplementationOnce((_url: string, init: any) => {
+      sent.push(JSON.parse(init.body).events.map((e: IngestEventPayload) => e.event_id));
+      return new Promise((resolve) => { answer = () => resolve({ ok: false, status: code, statusText: 'x', headers: { get: () => null } }); });
+    });
+
+    test.each([
+      ['a batch from the page', false, false],
+      ['a batch from the page, allowed again before the answer', false, true],
+      ['a stored batch', true, false],
+    ])('%s does not come back', async (_label, stored, allowedFirst) => {
+      if (stored) {
+        queue.enqueue(makeEvent());
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        void queue.flush();
+        await wait(); // every try failed: it is in the stored backlog now
+        holdNext();
+        void queue.forceFlush(false);
+      } else {
+        holdNext();
+        queue.enqueue(makeEvent());
+        void queue.flush();
+      }
+      await settle();
+      const before = sent.length;
+
+      refuse();
+      if (allowedFirst) queue.setEnabled(true);
+      answer();
+      await settle();
+      queue.setEnabled(true);
+      status = 200;
+      for (let i = 0; i < 70; i++) { jest.advanceTimersByTime(60_000); await settle(); }
+      void queue.forceFlush(false);
+      await settle();
+      expect(sent.slice(before)).toEqual([]);
+      expect(localStorage.getItem('dl_dl_offline_queue')).toBeNull();
+    });
+  });
+
   test('asked again: the batch waits for the answer, then goes', async () => {
     const event = makeEvent();
     queue.enqueue(event);
