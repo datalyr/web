@@ -12,6 +12,7 @@ const MINUTE = 60_000;
 const START = 1_800_000_000_000;
 
 describe('sessions across tabs', () => {
+  const originalFetch = global.fetch;
   const tabs: SessionManager[] = [];
 
   beforeEach(() => {
@@ -22,13 +23,14 @@ describe('sessions across tabs', () => {
 
   afterEach(() => {
     tabs.splice(0).forEach((tab) => tab.destroy());
+    global.fetch = originalFetch;
     jest.useRealTimers();
     localStorage.clear();
   });
 
   function openTab(visitorId: string | null = null): SessionManager {
     const tab = new SessionManager();
-    if (visitorId) tab.setVisitorIdProvider(() => visitorId);
+    if (visitorId) tab.setVisitorIdProvider(() => visitorId, () => visitorId);
     tabs.push(tab);
     return tab;
   }
@@ -87,6 +89,43 @@ describe('sessions across tabs', () => {
     other.updateActivity('pageview');
     old.updateActivity('pageview');
     expect(old.getSessionId()).not.toBe(other.getSessionId());
+  });
+
+  test('after a logout in another tab, an old tab does not join the new visitor', () => {
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '' })) as unknown as typeof fetch;
+    const page = (): any => {
+      let sdk: any;
+      jest.isolateModules(() => { sdk = require('./index').createDatalyrInstance(); });
+      sdk.init({
+        workspaceId: 'ws-tabs', enablePerformanceTracking: false, enableContainer: false, trackPageViews: false,
+        trackSPA: false, stripePaymentLinks: false, stripeCheckoutSessions: false, inAppHandoff: false,
+      });
+      tabs.push({ destroy: () => sdk.destroy() } as SessionManager);
+      return sdk;
+    };
+    const old = page();
+    idle(40);
+    const other = page();
+    other.reset(); // logout: a new visitor
+    other.track('pageview');
+    expect(other.getAnonymousId()).not.toBe(old.getAnonymousId());
+
+    old.track('add_to_cart');
+    expect(old.getSessionId()).not.toBe(other.getSessionId());
+  });
+
+  test('only moving the mouse after a long break starts a new session, but does not keep one going', () => {
+    const tab = openTab();
+    const first = tab.getSessionId();
+    const changed = jest.fn();
+    tab.onSessionChange(changed);
+    idle(20);
+    window.dispatchEvent(new Event('mousemove'));
+    expect(changed).not.toHaveBeenCalled();
+    idle(11); // 31 minutes after the last real activity
+    window.dispatchEvent(new Event('mousemove'));
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(tab.getSessionId()).not.toBe(first);
   });
 
   test('createNewSession() (logout) always starts a new session', () => {
