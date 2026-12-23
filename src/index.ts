@@ -144,7 +144,7 @@ class Datalyr {
   private originalReplaceState?: typeof history.replaceState;
   private popstateHandler?: EventListener;
   private hashchangeHandler?: EventListener;
-  private unloadHandler?: () => void;          // beforeunload + pagehide (removed in destroy)
+  private unloadHandler?: () => void;          // pagehide (removed in destroy)
   private visibilityHandler?: () => void;      // visibilitychange (removed in destroy)
   private shopifyConsentHandler?: EventListener; // Shopify visitorConsentCollected (9.A.1; removed in destroy)
   private shopifyConsentUnresolvable = false; // loadFeatures failed or never yielded customerPrivacy → stop fail-closing
@@ -3680,8 +3680,8 @@ class Datalyr {
   private setupUnloadHandler(): void {
     // Store refs so destroy() can remove these — otherwise a destroy()+re-init() cycle
     // leaks listeners that keep firing forceFlush() on the OLD (destroyed) queue. (H2)
-    // pagehide/beforeunload are TERMINAL (beacon both queues, keep the persisted
-    // copy); a visibilitychange:hidden is just a tab switch / background, so use the
+    // pagehide is TERMINAL (beacon the live queue, keep the persisted copy); a
+    // visibilitychange:hidden is just a tab switch / background, so use the
     // non-terminal path (response-checked fetch drain that never erases the backlog).
     // The Shopify cart report goes first so the flush carries it (leaving for
     // checkout is when a widget-created cart is last seen).
@@ -3696,8 +3696,8 @@ class Datalyr {
       }
     };
 
-    // Use multiple events for maximum compatibility.
-    window.addEventListener('beforeunload', this.unloadHandler);
+    // Not beforeunload: it also fires when the visitor stays (a download link, a cancelled
+    // "leave site?" dialog), and in Firefox it keeps the page out of the back/forward cache.
     window.addEventListener('pagehide', this.unloadHandler);
     window.addEventListener('visibilitychange', this.visibilityHandler);
   }
@@ -3870,7 +3870,6 @@ class Datalyr {
     // observer/listener — these were leaking across destroy()+re-init(), keeping the OLD
     // queue alive and firing on every navigation.
     if (this.unloadHandler) {
-      window.removeEventListener('beforeunload', this.unloadHandler);
       window.removeEventListener('pagehide', this.unloadHandler);
       this.unloadHandler = undefined;
     }

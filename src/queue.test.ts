@@ -88,7 +88,7 @@ describe('EventQueue — data-loss & double-send paths (WEB-1/2/3/8)', () => {
     expect(queue.getQueueSize()).toBe(0);
   });
 
-  test('WEB-3 / HIGH-2: repeated terminal forceFlush (pagehide + beforeunload) beacons once', async () => {
+  test('WEB-3 / HIGH-2: repeated terminal forceFlush beacons once', async () => {
     (global as any).fetch = jest.fn(() => Promise.resolve({ ok: true }));
     queue = newQueue();
     queue.enqueue(makeEvent('pageview', 1));
