@@ -336,7 +336,10 @@ class Datalyr {
     // Read live, not copied: a later config fold (applyRemoteConfig) mutates this.config.
     this.session = new SessionManager(this.config.sessionTimeout, this.config.debug, () => this.config.cleanEventProperties === true);
     // Only while tracking is allowed: a withdrawal / opt-out must not keep the id at rest.
-    this.session.setVisitorIdProvider(() => (this.shouldTrack() ? this.identity.getPersistableAnonymousId() : null));
+    this.session.setVisitorIdProvider(
+      () => (this.shouldTrack() ? this.identity.getPersistableAnonymousId() : null),
+      () => this.identity.getAnonymousId()
+    );
     this.replayDisabledAtInit = config.replay === false;
     this.heatmapsDisabledAtInit = config.heatmaps === false;
     // Replay: flush the old session's recording under its own id, then re-check the
