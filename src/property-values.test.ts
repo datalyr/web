@@ -91,7 +91,7 @@ describe('a call kept while the banner is open', () => {
     const copy = copyArgument(cart);
     cart.id = 2;
     expect(copy.id).toBe(1);
-    expect(copy.self).toBe(copy);
+    expect(copy.self === copy).toBe(true); // jest cannot print a loop
     expect(read).toHaveBeenCalledTimes(1);
   });
 });
