@@ -2142,15 +2142,12 @@ class Datalyr {
    * event without double-counting conversions in Ads Manager.
    *
    * PIXEL-ONLY by design. We do NOT enqueue a server event here: the CC Export
-   * Profile webhook (webhooks/platforms/checkoutchamp.js) already ingests the
+   * Profile webhook already ingests the
    * purchase and fires CAPI. Calling track() here would create a second server
    * event (source='web') AND double-fire CAPI — defeating the whole point.
    *
    * The event_id MUST stay byte-identical to the server formula:
-   *   webhooks/platforms/checkoutchamp.js:250
-   *     generateEventId('checkoutchamp', `${event_type}_${order_id}`)
-   *   webhooks/core/ingest.js:122  →  `${platform}_${webhookEventId}`
-   *   ⇒ `checkoutchamp_purchase_<order_id>`
+   *   `checkoutchamp_purchase_<order_id>`
    * where <order_id> is the value CC posts to the webhook via its [orderId] macro.
    * We read the browser-side counterpart from CC's own client-side order object:
    *   JSON.parse(sessionStorage.getItem('orderData')).orderId

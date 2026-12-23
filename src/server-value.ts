@@ -11,7 +11,7 @@ export const VALUE_FALLBACK_PATHS = [
   'order.total', 'order.value', 'transaction.amount', 'total_price',
 ];
 
-/** core/utils.js getValueFromPath (dotted paths, `name[0]` indexes). */
+/** The value at a path, read as the server does (dotted paths, `name[0]` indexes). */
 function serverPath(object: any, path: string): unknown {
   try {
     return path.split('.').reduce((o: any, k) => {
@@ -23,7 +23,7 @@ function serverPath(object: any, path: string): unknown {
   }
 }
 
-/** core/utils.js fromAny: the FIRST present value (not undefined / null / ''), whatever it is. */
+/** As the server does: the FIRST present value (not undefined / null / ''), whatever it is. */
 export function serverFromAny(object: any, paths: string[]): unknown {
   if (!object) return undefined;
   for (const path of paths) {
@@ -33,7 +33,7 @@ export function serverFromAny(object: any, paths: string[]): unknown {
   return undefined;
 }
 
-/** core/utils.js getNumber: numbers as they are, strings by its separator rules. */
+/** As the server does: numbers as they are, strings by its separator rules. */
 export function serverNumber(value: unknown): number | undefined {
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (typeof value !== 'string') return undefined;
