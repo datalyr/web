@@ -32,7 +32,7 @@ function loadSdkWithEncryptionHeld(): { sdk: SdkModule; release: () => void } {
   return { sdk, release };
 }
 
-const PIXEL = '1045217738333459';
+const PIXEL = '1000000000000001';
 
 function mockNetwork(remoteConfig?: Record<string, unknown>): jest.Mock {
   const fetchMock = jest.fn(async (url: string) => {

@@ -70,6 +70,16 @@ describe('EventQueue under load', () => {
     expect(batches).toHaveLength(100);
   });
 
+  test.each([[15, 0], [25, 10]])('a hidden tab leaves none of %i events waiting (%i of them being sent)', async (total, before) => {
+    const batches = stubFetch(() => answer(200));
+    makeQueue();
+    const ids = Array.from({ length: total }, () => makeEvent()).map((e) => { queue.enqueue(e); return e.event_id; });
+    if (before) void queue.flush();
+    await queue.forceFlush(false); // also what datalyr.flush() does
+    expect(batches.flat()).toEqual(ids);
+    expect(queue.getQueueSize()).toBe(0);
+  });
+
   test('a burst stops at the first batch that fails', async () => {
     const batches = stubFetch(() => answer(500));
     makeQueue();

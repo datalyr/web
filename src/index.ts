@@ -1677,7 +1677,7 @@ class Datalyr {
       this.pendingAttribution = refused ? null : { ...this.pendingAttribution, ...attribution };
       return;
     }
-    const current = this.attribution.currentAttribution();
+    const current = this.attribution.currentAttribution(attribution);
     const merged = { ...current, ...attribution } as Attribution;
     // Actually make this affect events. Previously it only wrote a session key that
     // NOTHING in the event path reads, so setAttribution() was a silent no-op. Route it
@@ -1823,7 +1823,6 @@ class Datalyr {
     const allowed = this.gateQueue();
     if (!allowed && !this.heldForAnswer('analytics')) {
       this.discardUnsent();
-      if (this.consent?.analytics === false) this.pendingAttribution = null;
       // mirror optOut() on analytics withdrawal. Previously setConsent tore down the
       // queue + container but left autoIdentify alive — its form/fetch interceptors and
       // /account.json polling kept running and triggerIdentify persisted the captured email
@@ -1867,7 +1866,8 @@ class Datalyr {
    * consent_tools): stop auto-identify and purge identity and attribution at rest.
    */
   private purgeAfterAnalyticsWithdrawal(): void {
-    this.pendingAttribution = null;
+    // Kept while the answer is only not known yet (a store's consent API still loading).
+    if (this.consent?.analytics === false || this.analyticsRefused()) this.pendingAttribution = null;
     this.autoIdentify?.destroy();
     this.autoIdentify = undefined;
     this.autoIdentifyStopped = true;
@@ -2142,15 +2142,12 @@ class Datalyr {
    * event without double-counting conversions in Ads Manager.
    *
    * PIXEL-ONLY by design. We do NOT enqueue a server event here: the CC Export
-   * Profile webhook (webhooks/platforms/checkoutchamp.js) already ingests the
+   * Profile webhook already ingests the
    * purchase and fires CAPI. Calling track() here would create a second server
    * event (source='web') AND double-fire CAPI — defeating the whole point.
    *
    * The event_id MUST stay byte-identical to the server formula:
-   *   webhooks/platforms/checkoutchamp.js:250
-   *     generateEventId('checkoutchamp', `${event_type}_${order_id}`)
-   *   webhooks/core/ingest.js:122  →  `${platform}_${webhookEventId}`
-   *   ⇒ `checkoutchamp_purchase_<order_id>`
+   *   `checkoutchamp_purchase_<order_id>`
    * where <order_id> is the value CC posts to the webhook via its [orderId] macro.
    * We read the browser-side counterpart from CC's own client-side order object:
    *   JSON.parse(sessionStorage.getItem('orderData')).orderId

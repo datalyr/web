@@ -229,8 +229,8 @@ export class AutoIdentifyManager {
     const original = window.fetch;
     const self = this;
 
-    const patched = function(this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
-      const result = original.apply((this ?? window) as Window, args);
+    const patched = function(...args: Parameters<typeof fetch>): Promise<Response> {
+      const result = original.apply(window, args);
       if (self.destroyed) return result;
       try {
         const [input, init] = args;
