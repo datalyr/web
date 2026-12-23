@@ -561,7 +561,11 @@ export class Recorder implements ReplayRecorder {
     });
     on(window, 'unhandledrejection', (e: Event) => {
       const reason = (e as PromiseRejectionEvent).reason;
-      this.error(reason && typeof reason === 'object' && 'message' in reason ? String(reason.message) : String(reason));
+      let message = 'unhandledrejection';
+      try {
+        message = String(reason && typeof reason === 'object' && 'message' in reason ? reason.message : reason);
+      } catch { /* an object without a text form: throwing here would report a second error */ }
+      this.error(message);
     });
     // Inputs only a person makes (wheel, keys, pointer, touch): a 'scroll' event
     // also fires for window.scrollTo, which would keep an unattended page active.

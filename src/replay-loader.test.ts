@@ -182,6 +182,27 @@ describe('ReplayLoader', () => {
     delete (window as any)[REPLAY_GLOBAL];
   });
 
+  test('stopped while the module loads (destroy, logout) → it does not start when it arrives', () => {
+    const loader = new ReplayLoader(ctx);
+    loader.sync('replay', '1.8.0');
+    loader.stop(true);
+    const recorder = fakeRecorder();
+    (window as any)[REPLAY_GLOBAL] = recorder;
+    scripts()[0].onload?.(new Event('load'));
+    expect(recorder.start).not.toHaveBeenCalled();
+  });
+
+  test('stopped, then allowed again while the module loads → it starts once', () => {
+    const loader = new ReplayLoader(ctx);
+    loader.sync('replay', '1.8.0');
+    loader.stop(true);
+    loader.sync('replay', '1.8.0');
+    const recorder = fakeRecorder();
+    (window as any)[REPLAY_GLOBAL] = recorder;
+    scripts()[0].onload?.(new Event('load'));
+    expect(recorder.start).toHaveBeenCalledTimes(1);
+  });
+
   test('not allowed → nothing injected, nothing started (no-op without the key)', () => {
     const loader = new ReplayLoader(ctx);
     loader.sync(null, '1.8.0');
