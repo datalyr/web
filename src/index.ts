@@ -1811,7 +1811,7 @@ class Datalyr {
    * Manually flush the event queue
    */
   async flush(): Promise<void> {
-    await this.queue.flushAll();
+    await this.queue.flush();
   }
 
   /**

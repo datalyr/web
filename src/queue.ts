@@ -103,7 +103,7 @@ export class EventQueue {
   private flushLock = false; // FIXED (DATA-03): Mutex to prevent race conditions
   private offlineQueueLock = false; // FIXED (DATA-03): Separate lock for offline queue operations
   private offlineProcessing = false; // FIXED: re-entrancy guard for processOfflineQueue
-  private sendThrough: IngestEventPayload | null = null; // flushAll: send up to this event, also without a full batch
+  private sendThrough: IngestEventPayload | null = null; // flush: send up to this event, also without a full batch
   private inFlight: IngestEventPayload[] = []; // FIXED: batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
   private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
   private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
@@ -259,7 +259,7 @@ export class EventQueue {
 
     // Check if we should flush
     if (this.shouldFlush(eventName)) {
-      this.flush();
+      this.flush(false);
     }
   }
 
@@ -327,26 +327,28 @@ export class EventQueue {
       if (this.batchTimer) {
         clearTimeout(this.batchTimer);
       }
-      this.batchTimer = setTimeout(() => this.flush(), 1000);
+      this.batchTimer = setTimeout(() => this.flush(false), 1000);
       return false;
     }
 
     // Set normal batch timer if not already set
     if (!this.batchTimer) {
-      this.batchTimer = setTimeout(() => this.flush(), this.config.flushInterval);
+      this.batchTimer = setTimeout(() => this.flush(false), this.config.flushInterval);
     }
 
     return false;
   }
 
   /**
-   * Flush the queue
+   * Flush the queue: everything that waits now, or with all = false only full batches
+   * after the first one.
    * FIXED (DATA-03): Enhanced protection against concurrent flushes
    */
-  async flush(): Promise<void> {
+  async flush(all = true): Promise<void> {
     if (!this.enabled) return;
     // FIXED (429): respect the server's Retry-After window instead of hammering it.
     if (Date.now() < this.rateLimitedUntil) return;
+    if (all) this.sendThrough = this.queue[this.queue.length - 1] ?? null; // a flush that is running goes on through it too
     // FIXED (DATA-03): Check both promise and lock for concurrent flush protection
     if (this.flushPromise || this.flushLock) {
       return this.flushPromise || Promise.resolve();
@@ -359,6 +361,7 @@ export class EventQueue {
       this.flushPromise = this.flushFullBatches();
       await this.flushPromise;
     } finally {
+      this.sendThrough = null;
       this.flushPromise = null;
       this.flushLock = false;
     }
@@ -376,17 +379,6 @@ export class EventQueue {
       more = delivered && this.enabled && this.networkStatus.isOnline &&
         (this.queue.length >= this.config.batchSize || (!!this.sendThrough && this.queue.includes(this.sendThrough))) &&
         Date.now() >= this.rateLimitedUntil;
-    }
-  }
-
-  /** Send everything that waits now, also what does not fill a batch. */
-  async flushAll(): Promise<void> {
-    const last = this.queue[this.queue.length - 1] ?? null;
-    this.sendThrough = last;
-    try {
-      await this.flush();
-    } finally {
-      if (this.sendThrough === last) this.sendThrough = null;
     }
   }
 
@@ -831,7 +823,7 @@ export class EventQueue {
   private startPeriodicFlush(): void {
     this.periodicFlushInterval = setInterval(() => {
       if (this.queue.length > 0) {
-        this.flush();
+        this.flush(false);
       }
       // also drain persisted offline events (including failed critical
       // events that enqueue() parked here) on every tick — not only on an 'online'
@@ -1280,7 +1272,7 @@ export class EventQueue {
       // everything parked.
       if (Date.now() < this.rateLimitedUntil) return;
       // A phone may end a hidden tab without another event: leave nothing waiting.
-      await this.flushAll();
+      await this.flush();
       await this.processOfflineQueue();
       return;
     }
