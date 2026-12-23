@@ -198,6 +198,8 @@ class Datalyr {
   private detectedConsent: DetectedConsent = {};
   // Calls made while a consent banner is unanswered (held-calls.ts). Memory only.
   private heldCalls: HeldCall[] = [];
+  // setAttribution() while consent is not known yet. Memory only; applied on a yes.
+  private pendingAttribution: Partial<Attribution> | null = null;
   private replayingHeldCalls = false;
   // While one is replayed: when and where it was made, until its event is built.
   private callAt: CallMoment | null = null;
@@ -1445,6 +1447,7 @@ class Datalyr {
     // already de-links the visitor server-side.)
     storage.remove('dl_first_touch');
     storage.remove('dl_last_touch');
+    this.pendingAttribution = null;
     this.attribution?.forgetSeenTwclid();
     this.session.createNewSession();
     this.syncReplay();
@@ -1598,7 +1601,15 @@ class Datalyr {
    */
   setAttribution(attribution: Partial<Attribution>): void {
     if (!this.attribution || !this.session) return this.getterBeforeInit('setAttribution', undefined);
-    if (!this.shouldTrack()) return; // nothing is stored for a visitor who refused
+    if (!this.shouldTrack()) {
+      // Nothing is stored without a yes. Not known yet (banner open, Shopify still loading):
+      // wait for the answer. Refused: drop it.
+      const refused = this.optedOut || this.consent?.analytics === false || this.analyticsRefused()
+        || !!(this.config.respectDoNotTrack && isDoNotTrackEnabled())
+        || !!(this.config.respectGlobalPrivacyControl && isGlobalPrivacyControlEnabled());
+      this.pendingAttribution = refused ? null : { ...this.pendingAttribution, ...attribution };
+      return;
+    }
     const current = this.attribution.captureAttribution();
     const merged = { ...current, ...attribution } as Attribution;
     // M6: actually make this affect events. Previously it only wrote a session key that
@@ -1637,6 +1648,7 @@ class Datalyr {
       return;
     }
     this.optedOut = true;
+    this.pendingAttribution = null;
     this.session.refreshStoredRecord(); // drop the visitor id from the session record
     this.syncInAppHandoff(); // remove the visitor id from the address bar now, not in 30s
     this.syncReplay(); // stop and discard the recording
@@ -1743,6 +1755,7 @@ class Datalyr {
     const allowed = this.gateQueue();
     if (!allowed && !this.heldForAnswer('analytics')) {
       this.discardUnsent();
+      if (this.consent?.analytics === false) this.pendingAttribution = null;
       // mirror optOut() on analytics withdrawal. Previously setConsent tore down the
       // queue + container but left autoIdentify alive — its form/fetch interceptors and
       // /account.json polling kept running and triggerIdentify persisted the captured email
@@ -1786,6 +1799,7 @@ class Datalyr {
    * consent_tools): stop auto-identify and purge identity and attribution at rest.
    */
   private purgeAfterAnalyticsWithdrawal(): void {
+    this.pendingAttribution = null;
     this.autoIdentify?.destroy();
     this.autoIdentify = undefined;
     this.autoIdentifyStopped = true;
@@ -2698,6 +2712,11 @@ class Datalyr {
 
   /** The visitor said yes: make the calls that waited, once, in order, as of when they were made. */
   private replayHeldCalls(): void {
+    if (this.pendingAttribution && this.shouldTrack()) {
+      const attribution = this.pendingAttribution;
+      this.pendingAttribution = null;
+      this.setAttribution(attribution);
+    }
     if (this.replayingHeldCalls || this.heldCalls.length === 0 || !this.gateQueue()) return;
     let landing = false;
     this.replayingHeldCalls = true;
