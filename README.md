@@ -87,7 +87,7 @@ When `consent_tools` is turned on for your workspace, the SDK reads the visitor'
 
 Events for an ad pixel wait at most 30 minutes, 25 per destination; the rest are dropped. The pixel itself stays off until the visitor accepts.
 
-Two limits: Google consent mode settings for a region only (`region: [...]`) are ignored, because the SDK does not know the visitor's country. OneTrust sites without the groups `C0002` and `C0004` are read as if there were no OneTrust banner: call `setConsent()` from your OneTrust callback there.
+Two limits: Google consent mode settings for a region only (`region: [...]`) are ignored, because the SDK does not know the visitor's country. OneTrust sites that use only numeric or custom group ids (none like `C0001` or `C0002`) are read as if there were no OneTrust banner: call `setConsent()` from your OneTrust callback there.
 
 The switch is remembered in the browser for 7 days, in case a later config answer carries no switches at all. An answer with other switches but not this one turns it off.
 
