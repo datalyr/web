@@ -9,8 +9,8 @@ import { claimLandingPageView, pixelIdFields } from './destination-pixels';
 
 describe('dedupe_id contract (applovin.test.js, verbatim)', () => {
   test('purchases = the transaction id as sent, everything else the DATALYR event id', () => {
-    expect(appLovinDedupeId({ eventName: 'purchase', transactionId: '6896206413937' })).toBe('6896206413937');
-    expect(appLovinDedupeId({ eventName: 'purchase', transactionId: 6896206413937 })).toBe('6896206413937');
+    expect(appLovinDedupeId({ eventName: 'purchase', transactionId: '6000000000001' })).toBe('6000000000001');
+    expect(appLovinDedupeId({ eventName: 'purchase', transactionId: 6000000000001 })).toBe('6000000000001');
     expect(appLovinDedupeId({ eventName: 'purchase', transactionId: 'in_1Q2w3E' })).toBe('in_1Q2w3E'); // case kept
     expect(appLovinDedupeId({ eventName: 'purchase', transactionId: 'shopify_42' })).toBe('shopify_42'); // no prefix added or doubled
     expect(appLovinDedupeId({ eventName: 'purchase', orderId: 'ORD-9' })).toBe('ORD-9');

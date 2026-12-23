@@ -39,14 +39,14 @@ export const GOOGLE_ORDER_ID_PATHS = [
   'ecommerce.transaction_id', 'commerce.order_id', 'user_data.order_id',
 ];
 
-/** core/utils.js scalarText: a string as it is, a non-negative safe integer as digits. */
+/** As the server does: a string as it is, a non-negative safe integer as digits. */
 function scalarText(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
   return undefined;
 }
 
-/** core/utils.js getValueFromPath (dotted paths, `name[0]` indexes, `list[].field`). */
+/** The value at a path, read as the server does (dotted paths, `name[0]` indexes, `list[].field`). */
 function valueAtPath(object: any, path: string): unknown {
   if (!path || !object) return null;
   if (path.includes('[]')) {
@@ -65,7 +65,7 @@ function valueAtPath(object: any, path: string): unknown {
   }
 }
 
-/** core/utils.js resolveRulePath for the event_data paths ingest publishes. */
+/** Resolves the event_data paths of the dashboard's rules, as the server does. */
 function resolveDataPath(data: unknown, path: string): unknown {
   const value = valueAtPath(data, path.replace(RULE_PATH_PREFIX, ''));
   if (value !== undefined && value !== null) return value;

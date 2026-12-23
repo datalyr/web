@@ -49,6 +49,15 @@ describe('AutoIdentifyManager', () => {
       expect(await answer({ user: { email: 'jane@shop.io' }, billing: { email: 'Jane@shop.io' } })).toEqual(['jane@shop.io']);
     });
 
+    test('a client that keeps fetch on its own object still works', async () => {
+      const calledOn: unknown[] = [];
+      window.fetch = function (this: unknown) { calledOn.push(this); return Promise.resolve(json({})); } as unknown as typeof fetch;
+      await start({ captureFromAPI: true });
+      const client = { fetch: window.fetch };
+      await client.fetch('/api/x');
+      expect(calledOn[0] === window).toBe(true); // a browser refuses any other
+    });
+
     test('an answer about several people identifies nobody', async () => {
       expect(await answer({ team: [{ email: 'jane@shop.io' }, { email: 'joe@shop.io' }] })).toEqual([]);
     });

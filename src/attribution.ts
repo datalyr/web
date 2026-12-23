@@ -1182,7 +1182,9 @@ export class AttributionManager {
    * in-page navigation or a reload it would replace the ad click the visitor landed with.
    */
   private referrerIsNew(): boolean {
-    if (!this.landingParams || this.queryParamsCache !== this.landingParams) return false;
+    // Nothing was read on the landing page (tracking was not allowed yet): this is the first look.
+    if (!this.landingParams) return !this.getLastTouch();
+    if (this.queryParamsCache !== this.landingParams) return false;
     return !(this.isReloaded() && this.getLastTouch());
   }
 
@@ -1197,7 +1199,8 @@ export class AttributionManager {
 
   /** A payment or sign-in page: the visit was going on before. */
   private isReturn(host: string): boolean {
-    return isReturnHost(host) || !!this.paymentLinkDomainsFn?.().some((d) => String(d).trim().toLowerCase() === host);
+    const own = this.paymentLinkDomainsFn?.();
+    return isReturnHost(host) || (Array.isArray(own) && own.some((d) => String(d).trim().toLowerCase() === host));
   }
 
   /** Whether the visitor was on this site already. */
@@ -1210,14 +1213,18 @@ export class AttributionManager {
   /**
    * What getAttribution() returns and setAttribution() builds on: this page's own signal,
    * or, where the visitor only moved on, reloaded or came back from paying, the visit's.
+   * `given` is what setAttribution() is about to put on top: values of the visit that
+   * contradict it are left out.
    */
-  currentAttribution(): Attribution {
+  currentAttribution(given: Partial<Attribution> = {}): Attribution {
     const current = this.captureAttribution();
     const host = current.referrerHost?.toLowerCase();
     if (current.clickId || current.campaign || current.lyr || current.source !== 'direct') return current;
     if (this.referrerIsNew() && !(host && this.isReturn(host))) return current;
     const touch = this.getLastTouch();
     if (!touch) return current;
+    const givenSource = given.source || given.utm_source;
+    if (givenSource && givenSource !== touch.source) return current;
     const visit: Attribution = {
       ...touch,
       timestamp: current.timestamp,
@@ -1228,6 +1235,12 @@ export class AttributionManager {
     };
     delete visit.captured_at;
     delete visit.expires_at;
+    for (const name of ['medium', 'campaign', 'term', 'content']) {
+      const value = given[name] || given[`utm_${name}`];
+      if (!value || value === touch[name]) continue;
+      delete visit[name];
+      delete visit[`utm_${name}`];
+    }
     if (!this.isMarketingAllowed()) this.stripMarketingSignals(visit);
     return visit;
   }

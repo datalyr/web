@@ -94,6 +94,11 @@ describe('a call kept while the banner is open', () => {
     expect(copy.self === copy).toBe(true); // jest cannot print a loop
     expect(read).toHaveBeenCalledTimes(1);
   });
+
+  test('a property that cannot be read is left out', () => {
+    const cart = { id: 1, get total() { throw new Error('gone'); } };
+    expect(copyArgument(cart)).toEqual({ id: 1 });
+  });
 });
 
 describe('deepMerge', () => {
