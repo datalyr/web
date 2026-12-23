@@ -18,7 +18,6 @@
  */
 import type { SdkRemoteConfig } from './config';
 
-export const APP_CLICK_SIGNALS_FLAG = 'app_click_signals';
 export const IP_ECHO_TIMEOUT_MS = 800;
 const MAX_TOKEN_LENGTH = 512;
 // The echo's token shape (`v1.<payload>.<signature>`, base64url). Anything else is dropped.

@@ -216,13 +216,6 @@ export class DataEncryption {
   }
 
   /**
-   * Check if encryption is available and initialized
-   */
-  isAvailable(): boolean {
-    return this.key !== null && crypto.subtle !== undefined;
-  }
-
-  /**
    * Helper: Convert ArrayBuffer to Base64
    */
   private arrayBufferToBase64(buffer: Uint8Array): string {

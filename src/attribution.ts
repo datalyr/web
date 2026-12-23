@@ -1291,30 +1291,6 @@ export class AttributionManager {
       return '';
     }
   }
-
-  /**
-   * Check if attribution has expired
-   */
-  isAttributionExpired(attribution: Attribution): boolean {
-    if (!attribution.timestamp) return true;
-    return Date.now() - attribution.timestamp > this.attributionWindow;
-  }
-
-  /**
-   * Clear expired attribution
-   */
-  clearExpiredAttribution(): void {
-    const firstTouch = this.getFirstTouch();
-    const lastTouch = this.getLastTouch();
-
-    if (firstTouch && this.isAttributionExpired(firstTouch)) {
-      storage.remove('dl_first_touch');
-    }
-
-    if (lastTouch && this.isAttributionExpired(lastTouch)) {
-      storage.remove('dl_last_touch');
-    }
-  }
 }
 
 /**

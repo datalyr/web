@@ -483,11 +483,6 @@ export function bannerWaiting(banners: ConsentDetector[] = CONSENT_BANNERS): boo
   return pendingBanners(banners).length > 0;
 }
 
-/** Names of the supported banners on the page that have not answered yet (list order). */
-export function waitingBanners(banners: ConsentDetector[] = CONSENT_BANNERS): string[] {
-  return banners.filter((d) => { try { return d.waiting?.() === true; } catch { return false; } }).map((d) => d.name);
-}
-
 /**
  * Names of the banners whose own signal says consent is required here and not
  * given yet (the event marker). A tool without such a signal counts as pending

@@ -33,7 +33,7 @@ import type { eventWithTime } from '@rrweb/types';
 import { gzipSync, strToU8 } from 'fflate';
 import { REPLAY_PARK_KEY, replayAttribution, resolveReplayPrivacy } from '../replay-loader';
 import type { ReplayContext, ReplayEventKind, ReplayMode, ReplayPrivacy, ReplayRecorder } from '../replay-loader';
-import { TEXT_FORCE_MASK_SELECTOR, TEXT_UNMASK_SELECTOR, maskTextFor, scrubEvent, scrubNode, needsScrub } from './privacy';
+import { TEXT_FORCE_MASK_SELECTOR, TEXT_UNMASK_SELECTOR, maskTextFor, scrubEvent, scrubNode } from './privacy';
 import { HeatCapture, type HeatItem } from './heat';
 import { clickFacts } from './selector';
 import { generateUUID } from '../utils';
@@ -486,7 +486,7 @@ export class Recorder implements ReplayRecorder {
         forceMaskSelector: TEXT_FORCE_MASK_SELECTOR,
         maskText: maskTextFor(this.privacy.textMode),
         inputMask: { ...INPUT_MASK },
-        scrub: needsScrub(this.privacy) ? (node: unknown) => scrubNode(node, this.privacy) : undefined,
+        scrub: (node: unknown) => scrubNode(node, this.privacy),
       },
       IDLE_PAUSE_MS,
     );

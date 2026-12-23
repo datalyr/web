@@ -15,10 +15,9 @@
  */
 import { snapshot } from 'rrweb-snapshot';
 import { replayHash } from '../replay-loader';
-import { SEL_MAX, clickFacts, dlSelector, type ClickPos } from './selector';
+import { clickFacts, type ClickPos } from './selector';
 
 export const HEAT_TEXT_MAX = 80;
-export const HEAT_SEL_MAX = SEL_MAX;
 export const RAGE_CLICKS = 3;
 export const RAGE_WINDOW_MS = 1000;
 export const RAGE_RADIUS_PX = 30;
@@ -76,9 +75,6 @@ function pageWidth(): number {
     return 0;
   }
 }
-
-/** Kept for callers of 1.9.0/1.9.1: now the shared dlSelector (selector.ts). */
-export const heatSelector = dlSelector;
 
 /**
  * Text of the clicked control under the recorder's text rules: kept only inside an
@@ -189,10 +185,6 @@ export class HeatCapture {
       window.addEventListener(type, resume, true);
       this.resumeRemovers.push(() => window.removeEventListener(type, resume, true));
     }
-  }
-
-  isIdle(): boolean {
-    return this.idle;
   }
 
   /**

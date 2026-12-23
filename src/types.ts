@@ -281,6 +281,7 @@ export interface TouchPoint {
 export interface ConsentConfig {
   analytics?: boolean;
   marketing?: boolean;
+  /** @deprecated Has no effect; still accepted. */
   preferences?: boolean;
   sale?: boolean;
 }

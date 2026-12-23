@@ -16,7 +16,8 @@ let mockPageLoadId = 'pl-0';
 jest.mock('./utils', () => ({ ...jest.requireActual('./utils'), generateUUID: () => mockPageLoadId }));
 
 import { FLUSH_INTERVAL_MS, IDLE_PAUSE_MS, MAX_PAGE_MS, PARK_KEY, Recorder } from './replay/recorder';
-import { DEAD_WAIT_MS, SNAP_MAX_RAW, heatSelector, heatSnapRoll } from './replay/heat';
+import { DEAD_WAIT_MS, SNAP_MAX_RAW, heatSnapRoll } from './replay/heat';
+import { dlSelector } from './replay/selector';
 
 const flushPromises = () => new Promise(resolve => jest.requireActual<typeof globalThis>('timers').setImmediate(resolve));
 
@@ -161,7 +162,7 @@ describe('heat mode', () => {
       el.appendChild(d);
       el = d;
     }
-    const sel = heatSelector(el);
+    const sel = dlSelector(el);
     expect(sel.length).toBeLessThanOrEqual(200);
     expect(sel.endsWith('div.level-29')).toBe(true);
   });

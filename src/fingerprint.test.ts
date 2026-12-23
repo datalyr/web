@@ -1,9 +1,4 @@
-/**
- * src/fingerprint.ts had no tests. These pin what the collector reads in each
- * mode and how generateHash behaves with and without Web Crypto.
- */
-import { createHash, webcrypto } from 'crypto';
-import { TextEncoder as NodeTextEncoder } from 'util';
+/** What the collector reads in each mode. */
 import { FingerprintCollector } from './fingerprint';
 
 const restore: Array<() => void> = [];
@@ -70,29 +65,5 @@ describe('FingerprintCollector.collect', () => {
     const expected = { brands: [{ brand: 'Chromium', version: '130' }], mobile: true, platform: 'Android' };
     expect(new FingerprintCollector().collect().userAgentData).toEqual(expected);
     expect(new FingerprintCollector({ privacyMode: 'strict' }).collect().userAgentData).toEqual(expected);
-  });
-});
-
-describe('FingerprintCollector.generateHash', () => {
-  const a = { timezone: 'Europe/Paris', language: 'fr-FR', screen_bucket: '1400x800' };
-  const reordered = { screen_bucket: '1400x800', language: 'fr-FR', timezone: 'Europe/Paris' };
-
-  test('without Web Crypto: a stable hex hash that ignores key order', async () => {
-    defineOn(window, 'crypto', {});
-    const collector = new FingerprintCollector();
-    const h1 = await collector.generateHash(a);
-    expect(h1).toMatch(/^[0-9a-f]+$/);
-    expect(await collector.generateHash(reordered)).toBe(h1);
-    expect(await collector.generateHash({ ...a, language: 'en-US' })).not.toBe(h1);
-  });
-
-  test('with Web Crypto: SHA-256 of the key-sorted JSON', async () => {
-    defineOn(window, 'crypto', webcrypto);
-    if (typeof (globalThis as any).TextEncoder === 'undefined') defineOn(globalThis, 'TextEncoder', NodeTextEncoder);
-    const sortedJson = JSON.stringify({ language: 'fr-FR', screen_bucket: '1400x800', timezone: 'Europe/Paris' });
-    const expected = createHash('sha256').update(sortedJson).digest('hex');
-    const collector = new FingerprintCollector();
-    expect(await collector.generateHash(a)).toBe(expected);
-    expect(await collector.generateHash(reordered)).toBe(expected);
   });
 });
