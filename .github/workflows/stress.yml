@@ -1,0 +1,32 @@
+name: Stress test
+
+# Real Chrome against a pretend server on the runner (stress/run.mjs). Compares a change with
+# main. By hand, or on a pull request that changes the test itself.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['stress/**', '.github/workflows/stress.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [main, this branch]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.code == 'main' && 'main' || github.sha }}
+          path: code
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts && npm run build
+        working-directory: code
+      - run: node stress/run.mjs code/dist/datalyr.min.js
