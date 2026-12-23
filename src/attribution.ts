@@ -4,7 +4,7 @@
  */
 
 import { storage, cookies } from './storage';
-import { dropQueryParams, getAllQueryParams, getRegistrableDomain, isHostOrSubdomain, redactUrl, redactPath } from './utils';
+import { detectReferrerSource, dropQueryParams, getAllQueryParams, getRegistrableDomain, isReturnHost, redactUrl, redactPath } from './utils';
 import type { Attribution, TouchPoint } from './types';
 
 export class AttributionManager {
@@ -645,7 +645,8 @@ export class AttributionManager {
     // Capture custom tracked parameters
     for (const param of this.trackedParams) {
       const value = params[param];
-      if (value) {
+      // `source`, `medium` and `campaign` share their key with the UTMs, which win.
+      if (value && !params[`utm_${param}`]) {
         attribution[param] = value;
       }
     }
@@ -1053,7 +1054,11 @@ export class AttributionManager {
 
     // Only (re)write first/last touch when this pageview carried a REAL signal — never
     // overwrite stored attribution with the 'direct'/'none' floor of an internal nav.
-    const store = this.moment?.store !== false;
+    // A plain ?source= / ?campaign= on the site's own link (/signup?source=navbar) names a
+    // button, not where the visitor came from: it stays on this event only.
+    const ownLinkLabel = hasRealAttribution && !!lastTouch && !current.clickId && !current.utm_source &&
+      !current.utm_campaign && !current.dl_ksource && !this.queryParamsCache?.lyr && this.cameFromThisSite(current);
+    const store = this.moment?.store !== false && !ownLinkLabel;
     if (store && !firstTouch && hasRealAttribution) {
       this.storeFirstTouch(this.touchForStorage(current));
       if (this.queryParamsCache === this.landingParams) this.landingTouchStored.first = true;
@@ -1164,6 +1169,22 @@ export class AttributionManager {
   }
 
   /**
+   * Whether the page being read is the one this document was opened on. document.referrer
+   * keeps its value for the life of the document, so after an in-page navigation it says
+   * nothing new: it would replace the ad click the visitor landed with.
+   */
+  private onLandingPage(): boolean {
+    return !this.landingParams || this.queryParamsCache === this.landingParams;
+  }
+
+  /** Whether the visitor was on this site already: an in-page navigation or a link of its own. */
+  private cameFromThisSite(attribution: Attribution): boolean {
+    if (!this.onLandingPage()) return true;
+    const host = attribution.referrerHost?.toLowerCase();
+    return !!host && this.isSameRootDomain(host, window.location.hostname.toLowerCase());
+  }
+
+  /**
    * Determine source from attribution data
    */
   private determineSource(attribution: Attribution): string {
@@ -1186,6 +1207,7 @@ export class AttributionManager {
         irclid: 'impact',       // 9.A.6: Impact Radius
         ko_click_id: 'klaviyo', // 9.A.6
         aleid: 'applovin',
+        oppref: 'openai',
         // extra_link_signals (only ever the clickIdType while the switch is on)
         tblcid: 'taboola',
         mgidcid: 'mgid',
@@ -1196,7 +1218,7 @@ export class AttributionManager {
     }
 
     // Check referrer
-    if (attribution.referrerHost) {
+    if (attribution.referrerHost && this.onLandingPage()) {
       const host = attribution.referrerHost.toLowerCase();
 
       // Same-site referrer = internal navigation, NOT a new acquisition source.
@@ -1209,25 +1231,12 @@ export class AttributionManager {
         return 'direct';
       }
 
-      // Social sources
-      if (host.includes('facebook.com') || host.includes('fb.com')) return 'facebook';
-      // Exact host or subdomain only: a substring test tagged reddit.com, pinterest.com
-      // and microsoft.com (`t.co`) and netflix.com, box.com, xbox.com (`x.com`) as twitter.
-      if (['twitter.com', 't.co', 'x.com'].some(d => isHostOrSubdomain(host, d))) return 'twitter';
-      if (['linkedin.com', 'lnkd.in'].some(d => isHostOrSubdomain(host, d))) return 'linkedin';
-      if (host.includes('instagram.com')) return 'instagram';
-      if (host.includes('youtube.com') || host.includes('youtu.be')) return 'youtube';
-      if (host.includes('tiktok.com')) return 'tiktok';
-      if (host.includes('reddit.com')) return 'reddit';
-      if (host.includes('pinterest.com')) return 'pinterest';
-      
-      // Search engines
-      if (host.includes('google.')) return 'google';
-      if (host.includes('bing.com')) return 'bing';
-      if (host.includes('yahoo.com')) return 'yahoo';
-      if (host.includes('duckduckgo.com')) return 'duckduckgo';
-      if (host.includes('baidu.com')) return 'baidu';
-      
+      // Back from paying or signing in: the visit was going on already.
+      if (isReturnHost(host)) return 'direct';
+
+      const known = detectReferrerSource(host);
+      if (known !== 'other') return known;
+
       return 'referral';
     }
 
