@@ -27,9 +27,8 @@ interface AutoIdentifyConfig {
 export class AutoIdentifyManager {
   private config: Required<AutoIdentifyConfig>;
   private identifyCallback?: (email: string, source: string) => void;
-  private originalFetch?: typeof window.fetch;
-  private originalXHROpen?: typeof XMLHttpRequest.prototype.open;
-  private originalXHRSend?: typeof XMLHttpRequest.prototype.send;
+  private restorers: Array<() => void> = []; // put fetch / XHR back
+  private formScanTimer?: ReturnType<typeof setTimeout>;
   private formListeners: Array<{ element: HTMLElement; handler: EventListener }> = [];
   private lastIdentifyTime = 0;
   private RATE_LIMIT_MS = 5000; // Don't auto-identify more than once per 5 seconds
@@ -41,7 +40,7 @@ export class AutoIdentifyManager {
   // refer-a-friend/"email this to" forms. Capturing these identifies the visitor as
   // someone else (and feeds that person's email to Meta advanced matching).
   private static THIRD_PARTY_EMAIL_FIELD =
-    /(recipient|friend|gift|refer|invite|colleague|coworker|share|to[-_]?email|email[-_]?to|second(ary)?[-_]?email)/i;
+    /(recipient|friend|gift|(^|[^p])refer|invite|colleague|coworker|share|to[-_]?email|email[-_]?to(?![a-z])|second(ary)?[-_]?email)/i; // not "preferred_email", "email_token"
 
   constructor(config: AutoIdentifyConfig = {}) {
     this.config = {
@@ -116,8 +115,13 @@ export class AutoIdentifyManager {
     // Watch for new forms (SPAs). store the observer so destroy() (opt-out / SDK
     // destroy) can disconnect it — previously it was a local and leaked for the page
     // lifetime, re-scanning + re-attaching listeners on every DOM mutation after opt-out.
+    // At most one scan per 200 ms: a busy page changes thousands of times a second.
     this.formObserver = new MutationObserver(() => {
-      this.scanForEmailForms();
+      if (this.formScanTimer !== undefined) return;
+      this.formScanTimer = setTimeout(() => {
+        this.formScanTimer = undefined;
+        this.scanForEmailForms();
+      }, 200);
     });
 
     this.formObserver.observe(document.body, {
@@ -137,7 +141,9 @@ export class AutoIdentifyManager {
       'input[type="email"], input[name*="email" i], input[id*="email" i], input[autocomplete="email"]'
     ));
     // Drop third-party (gift/recipient/refer-a-friend) email fields.
-    const candidates = all.filter(i => !this.isThirdPartyEmailField(i));
+    // Neither is a checkbox ("email_marketing") nor a hidden field ("email_list_id").
+    const candidates = all.filter(i =>
+      !['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(i.type) && !this.isThirdPartyEmailField(i));
     if (candidates.length === 0) return null;
     if (candidates.length === 1) return candidates[0];
     // Multiple remain → prefer an explicit autocomplete="email" (the visitor's own field).
@@ -163,6 +169,12 @@ export class AutoIdentifyManager {
    */
   private scanForEmailForms(): void {
     if (this.destroyed) return; // defense-in-depth after disconnect
+    // Let go of forms the page removed.
+    this.formListeners = this.formListeners.filter(({ element, handler }) => {
+      if (element.isConnected) return true;
+      element.removeEventListener('submit', handler);
+      return false;
+    });
     const forms = document.querySelectorAll('form');
 
     forms.forEach(form => {
@@ -210,47 +222,37 @@ export class AutoIdentifyManager {
   private setupFetchInterception(): void {
     if (typeof window.fetch !== 'function') return;
 
-    this.originalFetch = window.fetch;
+    // Kept here, not on the instance: the page may hold on to our wrapper after destroy().
+    const original = window.fetch;
     const self = this;
 
-    window.fetch = async function(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-
-      // Check if trusted domain
-      if (!self.isTrustedDomain(url)) {
-        return self.originalFetch!.call(window, input, init);
-      }
-
+    const patched = function(this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
+      const result = original.apply((this ?? window) as Window, args);
+      if (self.destroyed) return result;
       try {
+        const [input, init] = args;
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!self.isTrustedDomain(url)) return result;
+
         // Check request body for email
-        if (init?.body) {
-          self.extractEmailFromData(init.body, 'api-request');
-        }
+        if (init?.body) self.extractEmailFromData(init.body, 'api-request');
 
-        // Make actual request
-        const response = self.originalFetch!.call(window, input, init);
-
-        // Check response for email
-        response.then(async (res) => {
-          if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-            try {
-              const clone = res.clone();
-              const data = await clone.json();
-              self.extractEmailFromData(data, 'api-response');
-            } catch (error) {
-              // Ignore JSON parse errors
-            }
-          }
+        // Check response for email. The page gets the original promise.
+        result.then(async (res) => {
+          if (self.destroyed || !res.ok || !res.headers.get('content-type')?.includes('application/json')) return;
+          self.extractEmailFromData(await res.clone().json(), 'api-response');
         }).catch(() => {
-          // Ignore response errors
+          // the request failed, or its answer is not JSON
         });
-
-        return response;
       } catch (error) {
         self.log('Error intercepting fetch:', error);
-        return self.originalFetch!.call(window, input, init);
       }
-    };
+      return result;
+    } as typeof window.fetch;
+
+    window.fetch = patched;
+    // Only when nobody wrapped fetch after us: that wrapper would be lost.
+    this.restorers.push(() => { if (window.fetch === patched) window.fetch = original; });
 
     this.log('Fetch interception active');
   }
@@ -262,18 +264,19 @@ export class AutoIdentifyManager {
     if (typeof XMLHttpRequest === 'undefined') return;
 
     const self = this;
-    this.originalXHROpen = XMLHttpRequest.prototype.open;
-    this.originalXHRSend = XMLHttpRequest.prototype.send;
+    const proto = XMLHttpRequest.prototype;
+    const originalOpen = proto.open;
+    const originalSend = proto.send;
 
-    XMLHttpRequest.prototype.open = function(method: string, url: string | URL, ...args: any[]) {
+    const patchedOpen = function(this: XMLHttpRequest, method: string, url: string | URL, ...args: any[]) {
       (this as any)._datalyrUrl = typeof url === 'string' ? url : url.href;
-      return self.originalXHROpen!.apply(this, [method, url, ...args] as any);
-    };
+      return originalOpen.apply(this, [method, url, ...args] as any);
+    } as typeof proto.open;
 
-    XMLHttpRequest.prototype.send = function(body?: Document | XMLHttpRequestBodyInit | null) {
+    const patchedSend = function(this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
       const url = (this as any)._datalyrUrl;
 
-      if (url && self.isTrustedDomain(url)) {
+      if (url && !self.destroyed && self.isTrustedDomain(url)) {
         // Check request body
         if (body) {
           self.extractEmailFromData(body, 'api-request');
@@ -295,8 +298,15 @@ export class AutoIdentifyManager {
         });
       }
 
-      return self.originalXHRSend!.call(this, body);
+      return originalSend.call(this, body);
     };
+
+    proto.open = patchedOpen;
+    proto.send = patchedSend;
+    this.restorers.push(() => {
+      if (proto.open === patchedOpen) proto.open = originalOpen;
+      if (proto.send === patchedSend) proto.send = originalSend;
+    });
 
     this.log('XHR interception active');
   }
@@ -406,7 +416,12 @@ export class AutoIdentifyManager {
         emails = this.findEmailsInObject(data);
       }
 
-      // Trigger identify for first valid email
+      // Several people (a team, a list of orders): none of them is known to be the visitor.
+      if (new Set(emails.map((e) => e.toLowerCase())).size > 1) {
+        this.log(`Several emails in ${source}; skipping auto-identify`);
+        return;
+      }
+
       if (emails.length > 0) {
         const email = emails[0];
         this.log(`Email found in ${source}:`, email);
@@ -426,7 +441,7 @@ export class AutoIdentifyManager {
     const emails: string[] = [];
 
     for (const key in obj) {
-      if (!obj.hasOwnProperty(key)) continue;
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
 
       const value = obj[key];
 
@@ -481,10 +496,10 @@ export class AutoIdentifyManager {
 
     // Exclude common test/dummy emails
     const dummyPatterns = [
-      /test@/i,
-      /example@/i,
-      /demo@/i,
-      /fake@/i,
+      /^test@/i,
+      /^example@/i,
+      /^demo@/i,
+      /^fake@/i,
       /@test\./i,
       /@example\./i
     ];
@@ -546,22 +561,9 @@ export class AutoIdentifyManager {
   destroy(): void {
     this.destroyed = true;
 
-    // Restore original fetch
-    if (this.originalFetch) {
-      window.fetch = this.originalFetch;
-      this.originalFetch = undefined;
-    }
-
-    // Restore original XHR
-    if (this.originalXHROpen) {
-      XMLHttpRequest.prototype.open = this.originalXHROpen;
-      this.originalXHROpen = undefined;
-    }
-
-    if (this.originalXHRSend) {
-      XMLHttpRequest.prototype.send = this.originalXHRSend;
-      this.originalXHRSend = undefined;
-    }
+    // Put fetch and XHR back
+    this.restorers.reverse().forEach((restore) => restore());
+    this.restorers = [];
 
     // Disconnect the form MutationObserver — otherwise it keeps firing
     // scanForEmailForms on every DOM mutation after opt-out, re-attaching listeners.
@@ -569,6 +571,8 @@ export class AutoIdentifyManager {
       this.formObserver.disconnect();
       this.formObserver = undefined;
     }
+    clearTimeout(this.formScanTimer);
+    this.formScanTimer = undefined;
 
     // Remove form listeners
     this.formListeners.forEach(({ element, handler }) => {
