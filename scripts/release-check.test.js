@@ -2,7 +2,7 @@
 // Run with: node --test scripts/*.test.js
 const test = require('node:test');
 const assert = require('node:assert');
-const { checkVersion, changelogSection, ciVerdict } = require('./release-check.js');
+const { checkVersion, changelogSection, npmVerdict, ciVerdict } = require('./release-check.js');
 
 test('version must be plain and equal package.json', () => {
   assert.strictEqual(checkVersion('1.11.0', '1.11.0'), null);
@@ -41,6 +41,18 @@ test('changelog section is found by exact version', () => {
   assert.strictEqual(changelogSection(CHANGELOG, '1.11.0'), null);
   // dots are literal, not regex wildcards
   assert.strictEqual(changelogSection('## 1x10x0\n- x', '1.10.0'), null);
+});
+
+test('version must be higher than everything on npm', () => {
+  const published = ['1.9.9', '1.10.0', '1.11.1', '2.0.0-beta.1'];
+  assert.strictEqual(npmVerdict(published, '1.11.2'), null);
+  assert.strictEqual(npmVerdict(published, '1.12.0'), null);
+  assert.match(npmVerdict(published, '1.11.1'), /already on npm/);
+  assert.match(npmVerdict(published, '1.10.1'), /lower than 1.11.1/);
+  assert.match(npmVerdict('1.0.0', '1.0.0'), /already on npm/);
+  // an error answer is not "never published"
+  assert.match(npmVerdict({ error: { code: 'E500' } }, '1.12.0'), /did not answer/);
+  assert.match(npmVerdict([], '1.12.0'), /did not answer/);
 });
 
 const SHA = 'a'.repeat(40);

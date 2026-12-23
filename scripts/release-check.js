@@ -9,6 +9,9 @@
  *   node scripts/release-check.js changelog <version> [notes-out-file]
  *       CHANGELOG.md must have a non-empty "## <version>" section; the
  *       section body is written to notes-out-file for the GitHub release.
+ *   node scripts/release-check.js npm <version> < versions.json
+ *       versions.json is the answer of "npm view <name> versions --json". <version>
+ *       must be higher than every plain version in it.
  *   node scripts/release-check.js ci <sha> < runs.json
  *       runs.json is the GitHub API answer for the CI workflow's runs. The
  *       newest run on exactly <sha> must have completed with success.
@@ -40,6 +43,23 @@ function changelogSection(text, version) {
   return lines.slice(start + 1, end).join('\n').trim();
 }
 
+/** Below 0 when a < b, for plain x.y.z versions. */
+function compareVersions(a, b) {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+}
+
+/** null when `version` is higher than everything published, else the reason. */
+function npmVerdict(answer, version) {
+  const all = typeof answer === 'string' ? [answer] : answer; // one version: a plain string
+  if (!Array.isArray(all) || all.length === 0) return 'npm did not answer with a list of versions';
+  if (!VERSION_RE.test(version || '')) return `"${version}" is not a plain version like 1.2.3`;
+  if (all.includes(version)) return `${version} is already on npm`;
+  const highest = all.filter((v) => VERSION_RE.test(v)).sort(compareVersions).pop();
+  if (highest && compareVersions(version, highest) < 0) return `${version} is lower than ${highest}, which is on npm`;
+  return null;
+}
+
 /** null when the newest CI run on `sha` completed with success, else the reason. */
 function ciVerdict(answer, sha) {
   const runs = Array.isArray(answer) ? answer : (answer && answer.workflow_runs) || [];
@@ -64,11 +84,13 @@ function main(argv) {
     if (body === null) reason = `CHANGELOG.md has no "## ${arg}" section`;
     else if (body === '') reason = `the "## ${arg}" section in CHANGELOG.md is empty`;
     else if (out) fs.writeFileSync(out, body + '\n');
+  } else if (cmd === 'npm') {
+    reason = npmVerdict(JSON.parse(fs.readFileSync(0, 'utf8')), arg);
   } else if (cmd === 'ci') {
     if (!/^[0-9a-f]{40}$/.test(arg || '')) reason = `"${arg}" is not a full commit sha`;
     else reason = ciVerdict(JSON.parse(fs.readFileSync(0, 'utf8')), arg);
   } else {
-    reason = 'usage: release-check.js version|changelog|ci <arg>';
+    reason = 'usage: release-check.js version|changelog|npm|ci <arg>';
   }
   if (reason) {
     console.error(`Refusing to release: ${reason}`);
@@ -80,4 +102,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { checkVersion, changelogSection, ciVerdict };
+module.exports = { checkVersion, changelogSection, npmVerdict, ciVerdict };
