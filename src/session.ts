@@ -21,9 +21,13 @@ export class SessionManager {
   private visitorIdProvider: (() => string | null) | null = null;
   private debug: boolean;
 
-  constructor(timeout = 30 * 60 * 1000, debug = false) { // 30 minutes since last activity (1.9.4; GA4/Mixpanel/PostHog default)
+  // cleanEventProperties (init option, read live). Off = the counters and metrics exactly as before.
+  private cleanCounters: () => boolean;
+
+  constructor(timeout = 30 * 60 * 1000, debug = false, cleanCounters: () => boolean = () => false) { // 30 minutes since last activity (1.9.4; GA4/Mixpanel/PostHog default)
     this.sessionTimeout = timeout;
     this.debug = debug;
+    this.cleanCounters = cleanCounters;
     this.initSession();
     this.setupActivityMonitor();
   }
@@ -171,6 +175,13 @@ export class SessionManager {
     // If we update lastActivity first, sessions will never timeout!
     if (!this.sessionData || !this.isSessionValid(this.sessionData, now)) {
       this.createNewSession();
+      // cleanEventProperties: the tracked event that opened the session counts toward it
+      // (before, the landing event of a mid-page session read 0). An activity tick
+      // (no eventType) still only opens the session.
+      if (this.cleanCounters() && eventType !== undefined && this.sessionData) {
+        this.countEvent(eventType);
+        this.saveSession();
+      }
       return;
     }
 
@@ -179,13 +190,27 @@ export class SessionManager {
     this.sessionData.lastActivity = now;
     this.sessionData.duration = now - this.sessionData.startTime;
 
-    // Update counters (only if session is valid)
+    // Update counters (only if session is valid). cleanEventProperties: an activity tick
+    // (mousedown/keydown/scroll/touchstart, no eventType) refreshes lastActivity above but
+    // is not an event, so it no longer increments session_events.
+    if (this.cleanCounters()) {
+      if (eventType !== undefined) this.countEvent(eventType);
+    } else {
+      if (eventType === 'pageview' || eventType === 'page_view') {
+        this.sessionData.pageViews++;
+      }
+      this.sessionData.events++;
+    }
+
+    this.saveSession();
+  }
+
+  private countEvent(eventType: string): void {
+    if (!this.sessionData) return;
     if (eventType === 'pageview' || eventType === 'page_view') {
       this.sessionData.pageViews++;
     }
     this.sessionData.events++;
-
-    this.saveSession();
   }
 
   /**
@@ -297,6 +322,17 @@ export class SessionManager {
    */
   getMetrics(): Record<string, any> {
     if (!this.sessionData) return {};
+
+    if (this.cleanCounters()) {
+      // session_duration left out: it equals time_since_session_start.
+      return {
+        session_id: this.sessionId,
+        session_page_views: this.sessionData.pageViews,
+        session_events: this.sessionData.events,
+        session_start: this.sessionData.startTime,
+        time_since_session_start: Date.now() - this.sessionData.startTime
+      };
+    }
 
     return {
       session_id: this.sessionId,
