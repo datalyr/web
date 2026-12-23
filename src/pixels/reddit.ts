@@ -28,7 +28,7 @@
  * - Never next to another Reddit Pixel install: checked before loading, and our
  *   stub flags any rdt() call the Container did not make (a site's own Reddit
  *   tag added later, e.g. through GTM); from then on the Container stops sending.
- * Shared cases: src/pixels/__fixtures__/reddit-parity-cases.json.
+ * Shared cases: tests/fixtures/reddit-parity-cases.json.
  */
 import type { PixelEvent, PixelLoadContext, PixelLoadStatus, PixelTrackContext } from '../destination-pixels';
 import { appLovinText, configurationStrings, serverCurrency, serverEventValue, waitForParsedDocument } from './applovin';

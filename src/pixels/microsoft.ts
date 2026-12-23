@@ -29,7 +29,7 @@
  *   before loading and before every send. A call on our queue that the
  *   Container did not make (another install reusing it) makes us stand down.
  *
- * Parity cases: src/pixels/__fixtures__/microsoft-event-id-parity.json, a
+ * Parity cases: tests/fixtures/microsoft-event-id-parity.json, a
  * byte-identical copy of the server's (sha256 pinned on both sides).
  */
 import type { PixelEvent, PixelLoadContext, PixelLoadStatus, PixelTrackContext } from '../destination-pixels';

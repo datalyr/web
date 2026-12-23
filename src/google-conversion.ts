@@ -13,7 +13,7 @@
  * Like the destination pixels it is never sent for a DNT / GPC / US opt-out
  * visitor (destinationPrivacyOptOut, checked by the Container).
  *
- * The shared cases are ./google-transaction-id-cases.json, a byte-for-byte copy
+ * The shared cases are tests/fixtures/google-transaction-id-cases.json, a byte-for-byte copy
  * of the server's.
  */
 import { serverCurrency, serverEventValue } from './server-value';

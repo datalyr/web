@@ -23,7 +23,7 @@
  *   value (`values`), read as the server reads it; a checkout only when it can
  *   be as strong as the server copy (value allowed and above 0).
  * - No personal data from the browser (no em in pintrk('load')).
- * Parity cases: ./pinterest-parity.json (verbatim copy of the server's;
+ * Parity cases: tests/fixtures/pinterest-parity.json (verbatim copy of the server's;
  * sha256 pinned).
  *
  * Other installs: never next to another Pinterest Tag (theme code, GTM, a
