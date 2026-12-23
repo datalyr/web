@@ -1180,9 +1180,10 @@ export class EventQueue {
     // Terminal unload.
     const sending = this.unloadStored ? [] : this.queue.slice(0, this.inFlight.length);
     const queued = this.queue.slice(this.inFlight.length);
-    const live = [...sending.filter(e => !this.onWire.has(e.event_id)), ...queued];
-    // Requests that go on without the page: this batch, or a critical event's own send.
-    const sent = [...sending, ...this.offlineQueue].map(e => e.event_id).filter(id => this.onWire.has(id));
+    const live = [...queued, ...sending.filter(e => !this.onWire.has(e.event_id))];
+    // Requests that go on without the page: this batch, one of the stored backlog, or a
+    // critical event's own send.
+    const sent = [...this.onWire];
     const pending = [...sending, ...queued, ...this.offlineQueue];
     this.unloadStored = this.inFlight.length > 0;
 
@@ -1192,7 +1193,10 @@ export class EventQueue {
     this.queue = this.queue.slice(0, this.inFlight.length);
     this.offlineQueue = [];
 
-    if (pending.length === 0) return;
+    if (pending.length === 0) {
+      this.markSentAtUnload(sent);
+      return;
+    }
 
     // Persist the full backlog FIRST so it survives no matter what sendBeacon reports.
     // The next load's response-checked drain delivers + clears it (dedup-safe).
@@ -1231,6 +1235,7 @@ export class EventQueue {
       // Byte length (not UTF-16 .length) so multibyte product names / emoji can't
       // under-count and overflow the cap.
       const evBytes = new Blob([JSON.stringify(ev)]).size + 1;
+      if (evBytes > MAX_BEACON_BYTES) continue; // no beacon can carry it; the stored copy goes
       if (
         current.length > 0 &&
         (current.length >= this.config.batchSize || currentBytes + evBytes > MAX_BEACON_BYTES)
