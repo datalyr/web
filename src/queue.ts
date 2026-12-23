@@ -425,6 +425,7 @@ export class EventQueue {
     // `inFlight` is always the FRONT `batchSize` of this.queue while flushLock holds
     // (enqueue only pushes to the back; flushLock serializes _flush bodies).
     this.inFlight = events;
+    const clears = this.clears;
 
     try {
       await this.sendBatch(events);
@@ -435,6 +436,7 @@ export class EventQueue {
       return true;
     } catch (error) {
       this.log('Failed to send batch:', error);
+      if (clears !== this.clears) return false; // refused meanwhile: gone, whatever the answer
       // make the offline queue the SINGLE owner of these events. Previously
       // they stayed in the live queue AND were copied to the offline queue, so a
       // later success on both paths double-sent (relying on server-side dedup).
@@ -1079,12 +1081,14 @@ export class EventQueue {
         if (batch.length === 0) break;
         const taken = new Set(batch);
         this.offlineQueue = this.offlineQueue.filter(e => !taken.has(e));
+        const clears = this.clears;
 
         try {
           await this.sendBatch(batch);
           this.markSettled(batch);
           this.saveOfflineQueue();
         } catch (error) {
+          if (clears !== this.clears) break; // refused meanwhile: gone, whatever the answer
           // a permanently-rejected (4xx) batch must NOT go back to the head —
           // that would block every event behind it forever and hammer ingest every tick.
           // Drop it (already spliced off the front) and keep draining the rest.
@@ -1360,6 +1364,7 @@ export class EventQueue {
   clear(): void {
     this.clears++;
     this.queue = [];
+    this.inFlight = []; // always the front of the queue
     if (this.batchTimer) {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
