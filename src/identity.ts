@@ -610,6 +610,9 @@ export class IdentityManager {
       if (this.isSuperseded(generation)) return;
       if (typeof stored === 'string' && stored && !this.userId) {
         this.userId = stored;
+      } else if (stored === null) {
+        // Written under another visitor id's key: it can never be read again.
+        storage.remove('dl_user_id_pii');
       }
     } catch {
       // Undecryptable (rotated key, corrupt blob) — stay anonymous.
