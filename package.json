@@ -19,6 +19,7 @@
   },
   "files": [
     "dist",
+    "THIRD-PARTY-NOTICES.md",
     "!dist/**/*.d.ts.map",
     "!dist/**/*.test.d.ts"
   ],

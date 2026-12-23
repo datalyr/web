@@ -129,6 +129,7 @@ if (distMode) {
     else if (versionMatch[1] !== expectedVersion) problems.push(`replay_version "${versionMatch[1]}" !== package.json "${expectedVersion}"`);
     const missing = RRWEB_MARKERS.concat(HEAT_MARKERS).filter(m => !content.includes(m));
     if (missing.length > 0) problems.push(`rrweb markers missing (${missing.join(', ')})`);
+    if (!content.startsWith('/*!') || !content.slice(0, 300).includes('THIRD-PARTY-NOTICES.md')) problems.push('the comment that names the licenses of rrweb and fflate is missing');
     const raw = Buffer.byteLength(content);
     const gz = require('zlib').gzipSync(content, { level: 9 }).length;
     if (gz > MAX_REPLAY_GZIP_BYTES) problems.push(`gzip ${gz} B > ${MAX_REPLAY_GZIP_BYTES} B budget`);

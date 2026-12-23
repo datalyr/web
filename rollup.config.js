@@ -14,6 +14,9 @@ const banner = `/**
  * Released under the ${pkg.license} License
  */`;
 
+// terser keeps comments that start with `/*!`: the recorder contains code from others.
+const replayBanner = `/*! ${pkg.name} v${pkg.version} replay | contains rrweb and fflate (MIT) | licenses: THIRD-PARTY-NOTICES.md in the npm package */`;
+
 // Inject the sdk_version literal from package.json at build time. The
 // constant used to be hand-maintained in src/index.ts and drifted (payloads said
 // 1.7.4 while the package was 1.7.5) — with the placeholder replaced here it can
@@ -108,7 +111,7 @@ export default [
       {
         file: 'dist/datalyr.replay.min.js',
         format: 'iife',
-        banner,
+        banner: replayBanner,
         plugins: [terser()],
         sourcemap: true
       }
