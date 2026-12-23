@@ -1604,6 +1604,7 @@ class Datalyr {
    * Start a new session manually
    */
   startNewSession(): string {
+    if (!this.session) return this.getterBeforeInit('startNewSession', '');
     const sessionId = this.session.createNewSession();
     this.identity.setSessionId(sessionId);
     return sessionId;
@@ -1650,6 +1651,8 @@ class Datalyr {
    * Set attribution manually
    */
   setAttribution(attribution: Partial<Attribution>): void {
+    if (!this.attribution || !this.session) return this.getterBeforeInit('setAttribution', undefined);
+    if (!this.shouldTrack()) return; // nothing is stored for a visitor who refused
     const current = this.attribution.captureAttribution();
     const merged = { ...current, ...attribution } as Attribution;
     // M6: actually make this affect events. Previously it only wrote a session key that
@@ -1867,7 +1870,8 @@ class Datalyr {
    * Manually flush the event queue
    */
   async flush(): Promise<void> {
-    await this.queue.flush();
+    // Before init() nothing is queued here: calls that wait for init() are sent after it.
+    await this.queue?.flush();
   }
 
   /**
