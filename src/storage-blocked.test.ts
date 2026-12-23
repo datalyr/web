@@ -43,6 +43,31 @@ describe('storage blocked by the browser', () => {
     block();
     expect(() => jest.isolateModules(() => { require('./index'); })).not.toThrow();
   });
+
+  test('init() and track() work, with cookies blocked too, and the event is sent', async () => {
+    block();
+    const cookie = jest.spyOn(document, 'cookie', 'get').mockImplementation(() => {
+      throw new DOMException('The document is sandboxed.', 'SecurityError');
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const originalFetch = global.fetch;
+    const sent: string[] = [];
+    global.fetch = jest.fn(async (_url: string, init: any) => {
+      for (const event of JSON.parse(init?.body ?? '{}').events ?? []) sent.push(event.event_name);
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '', headers: { get: () => null } };
+    }) as unknown as typeof fetch;
+    let sdk: any;
+    jest.isolateModules(() => { sdk = require('./index').createDatalyrInstance(); });
+    sdk.init({ workspaceId: 'ws-blocked', enableContainer: false, trackPageViews: false, inAppHandoff: false });
+    await sdk.ready();
+    sdk.track('signup');
+    await sdk.flush();
+    expect(sent).toContain('signup');
+    sdk.destroy();
+    global.fetch = originalFetch;
+    cookie.mockRestore();
+    delete (window as any).datalyr;
+  });
 });
 
 test('reading a cookie returns null where document.cookie throws (sandboxed iframe)', () => {
@@ -74,6 +99,17 @@ describe('storage full', () => {
     storage.set('dl_x', 'refused');
     storage.remove('dl_x');
     expect(storage.get('dl_x')).toBeNull();
+  });
+
+  test('what another tab stores later is not hidden by the refused value', () => {
+    const { storage } = load();
+    storage.set('dl_x', 'old');
+    const full = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    storage.set('dl_x', 'refused');
+    full.mockRestore();
+    window.localStorage.setItem('dl_dl_x', 'other tab');
+    expect(storage.get('dl_x')).toBe('other tab');
+    expect(storage.getString('dl_x')).toBe('other tab');
   });
 
   test('says it once, not on every write', () => {
