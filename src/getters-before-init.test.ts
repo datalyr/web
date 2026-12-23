@@ -34,6 +34,8 @@ describe('getters before init()', () => {
     ['getWhopCheckoutMetadata', (sdk) => sdk.getWhopCheckoutMetadata(), { visitor_id: '' }],
     ['getAttribution', (sdk) => sdk.getAttribution(), {}],
     ['getJourney', (sdk) => sdk.getJourney(), []],
+    ['startNewSession', (sdk) => sdk.startNewSession(), ''],
+    ['setAttribution', (sdk) => sdk.setAttribution({ source: 'x' }), undefined],
     ['getNetworkStatus', (sdk) => sdk.getNetworkStatus(), { isOnline: navigator.onLine, lastOfflineAt: null, lastOnlineAt: null }],
   ];
 
@@ -44,6 +46,84 @@ describe('getters before init()', () => {
     expect(call(sdk)).toEqual(empty);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain('before init()');
+  });
+
+  test('flush() before init() resolves', async () => {
+    await expect(freshInstance().flush()).resolves.toBeUndefined();
+  });
+
+  test('setAttribution() stores nothing for a visitor who opted out', () => {
+    localStorage.clear();
+    const sdk = freshInstance();
+    sdk.init({ workspaceId: 'ws-early', enableContainer: false, trackPageViews: false, inAppHandoff: false });
+    sdk.optOut();
+    sdk.setAttribution({ source: 'partner' });
+    expect(localStorage.getItem('dl_dl_last_touch')).toBeNull();
+    sdk.optIn();
+    sdk.setAttribution({ source: 'partner' });
+    expect(localStorage.getItem('dl_dl_last_touch')).toContain('partner');
+    sdk.destroy();
+  });
+
+  describe('setAttribution() while the store\'s consent is still loading', () => {
+    let allowed: boolean | null = null; // null: the consent API has not loaded
+    let sdk: ReturnType<typeof freshInstance>;
+
+    beforeEach(async () => {
+      localStorage.clear();
+      allowed = null;
+      (window as any).Shopify = {
+        loadFeatures: () => undefined,
+        get customerPrivacy() {
+          return allowed === null ? undefined : {
+            analyticsProcessingAllowed: () => allowed, marketingAllowed: () => allowed, currentVisitorConsent: () => ({}),
+          };
+        },
+      };
+      sdk = freshInstance();
+      sdk.init({ workspaceId: 'ws-early', enableContainer: false, trackPageViews: false, inAppHandoff: false });
+      await sdk.ready();
+      sdk.setAttribution({ source: 'partner' });
+    });
+
+    afterEach(() => {
+      sdk.destroy();
+      delete (window as any).Shopify;
+      localStorage.clear();
+    });
+
+    const answer = (yes: boolean): void => {
+      allowed = yes;
+      document.dispatchEvent(new Event('visitorConsentCollected'));
+    };
+
+    test('nothing is stored yet; a yes applies it', () => {
+      expect(localStorage.getItem('dl_dl_last_touch')).toBeNull();
+      answer(true);
+      sdk.track('signup_started');
+      expect(localStorage.getItem('dl_dl_last_touch')).toContain('partner');
+    });
+
+    test('a no stores nothing', () => {
+      answer(false);
+      sdk.track('signup_started');
+      expect(localStorage.getItem('dl_dl_last_touch')).toBeNull();
+    });
+
+    test('a yes through setConsent() before the store\'s answer keeps it', () => {
+      sdk.setConsent({ analytics: true, marketing: true });
+      answer(true);
+      sdk.track('signup_started');
+      expect(localStorage.getItem('dl_dl_last_touch')).toContain('partner');
+    });
+
+    test('an opt-out in between drops it', () => {
+      sdk.optOut();
+      sdk.optIn();
+      answer(true);
+      sdk.track('signup_started');
+      expect(localStorage.getItem('dl_dl_last_touch') ?? '').not.toContain('partner');
+    });
   });
 
   test('the warning is printed once per instance, however many getters are called', () => {
