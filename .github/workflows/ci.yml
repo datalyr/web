@@ -30,6 +30,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test -- --ci
+      - run: node --test scripts/*.test.js
       - run: npm run build
       # Checks this package's freshly built dist/. The served dl.js, which adds the
       # script-tag bootstrap, is built and checked elsewhere.
