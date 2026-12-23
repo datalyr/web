@@ -1066,7 +1066,9 @@ class Datalyr {
       // Start from a referrer the site already put in its link; ours wins on the same key.
       let own = '';
       try { own = new URL(options.appStoreUrl).searchParams.get('referrer') || ''; } catch { /* plain link below */ }
-      const referrerParams = new URLSearchParams(own);
+      // A referrer that is not `key=value` stays as it is, in front.
+      const plainOwn = own.includes('=') ? '' : own;
+      const referrerParams = new URLSearchParams(plainOwn ? '' : own);
       // The ad click id is a marketing signal: not for a visitor who refused marketing.
       if (this.consentAllowsMarketing()) {
         if (lastTouch?.clickId) referrerParams.set('dl_click_id', lastTouch.clickId);
@@ -1086,7 +1088,7 @@ class Datalyr {
 
       try {
         const url = new URL(options.appStoreUrl);
-        url.searchParams.set('referrer', referrerParams.toString());
+        url.searchParams.set('referrer', [plainOwn, referrerParams.toString()].filter(Boolean).join('&'));
         window.location.href = url.toString();
       } catch {
         // If URL parsing fails, redirect without referrer
