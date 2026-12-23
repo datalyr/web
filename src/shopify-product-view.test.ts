@@ -33,15 +33,15 @@ async function settle(): Promise<void> {
 
 // The product page data Shopify inlines on example-store.com/products/sample-product.
 const PRODUCT_META = {
-  page: { pageType: 'product', resourceType: 'product', resourceId: 8087288315952, requestId: 'req-1' },
+  page: { pageType: 'product', resourceType: 'product', resourceId: 8000000000001, requestId: 'req-1' },
   product: {
-    id: 8087288315952,
-    gid: 'gid://shopify/Product/8087288315952',
+    id: 8000000000001,
+    gid: 'gid://shopify/Product/8000000000001',
     vendor: 'Example Store',
     type: 'Necklace',
     variants: [
-      { id: 50624903118896, price: 3500, name: 'PHOTO PRINTED NECKLACE - Silver', public_title: 'Silver', sku: '' },
-      { id: 50624903151664, price: 3900, name: 'PHOTO PRINTED NECKLACE - 18k Gold Plated', public_title: '18k Gold Plated', sku: 'GOLD-1' },
+      { id: 50000000000001, price: 3500, name: 'PHOTO PRINTED NECKLACE - Silver', public_title: 'Silver', sku: '' },
+      { id: 50000000000002, price: 3900, name: 'PHOTO PRINTED NECKLACE - 18k Gold Plated', public_title: '18k Gold Plated', sku: 'GOLD-1' },
     ],
   },
 };
@@ -128,9 +128,9 @@ describe('dl.js view_item on Shopify product pages', () => {
     expect(named(enqueue, 'pageview')).toHaveLength(1);
     expect(views).toHaveLength(1);
     expect(views[0].event_data).toEqual(expect.objectContaining({
-      product_id: '8087288315952',
+      product_id: '8000000000001',
       product_title: 'PHOTO PRINTED NECKLACE',
-      variant_id: '50624903118896',
+      variant_id: '50000000000001',
       variant_title: 'Silver',
       quantity: 1,
       unit_price: 35,
@@ -185,24 +185,24 @@ describe('dl.js view_item on Shopify product pages', () => {
   });
 
   test('the product form\'s variant (selected or first available) wins over the first variant', async () => {
-    document.body.innerHTML = '<form action="/cart/add"><input type="hidden" name="id" value="50624903151664"></form>';
+    document.body.innerHTML = '<form action="/cart/add"><input type="hidden" name="id" value="50000000000002"></form>';
     try {
       mockNetwork({ waitForShopifyConsent: false });
       stubShopify({});
       const enqueue = await boot();
-      expect(named(enqueue, 'view_item')[0].event_data.variant_id).toBe('50624903151664');
+      expect(named(enqueue, 'view_item')[0].event_data.variant_id).toBe('50000000000002');
     } finally {
       document.body.innerHTML = '';
     }
   });
 
   test('the ?variant= in the URL picks the variant', async () => {
-    window.history.replaceState({}, '', '/products/sample-product?variant=50624903151664');
+    window.history.replaceState({}, '', '/products/sample-product?variant=50000000000002');
     mockNetwork({ waitForShopifyConsent: false });
     stubShopify({});
     const enqueue = await boot();
     const [view] = named(enqueue, 'view_item');
-    expect(view.event_data).toEqual(expect.objectContaining({ variant_id: '50624903151664', price: 39, sku: 'GOLD-1' }));
+    expect(view.event_data).toEqual(expect.objectContaining({ variant_id: '50000000000002', price: 39, sku: 'GOLD-1' }));
   });
 
   test('the pixel runs (analytics and marketing allowed): no view_item from dl.js', async () => {
@@ -251,7 +251,7 @@ describe('dl.js view_item on Shopify product pages', () => {
     stubShopify({});
     const enqueue = await boot();
     document.dispatchEvent(new Event('visitorConsentCollected'));
-    window.history.replaceState({}, '', '/products/sample-product?variant=50624903151664');
+    window.history.replaceState({}, '', '/products/sample-product?variant=50000000000002');
     document.dispatchEvent(new Event('visitorConsentCollected'));
     await settle();
     expect(named(enqueue, 'view_item')).toHaveLength(1);
@@ -348,7 +348,7 @@ describe('dl.js view_item on Shopify product pages', () => {
 
   const SEARCH_META = {
     page: { pageType: 'searchresults', requestId: 'req-s' },
-    products: [{ id: 8087288315952, variants: [{ id: 1 }, { id: 2 }] }, { id: 8087288315999, variants: [{ id: 3 }] }],
+    products: [{ id: 8000000000001, variants: [{ id: 1 }, { id: 2 }] }, { id: 8087288315999, variants: [{ id: 3 }] }],
   };
 
   test('search results page, pixel will not run: one search like the pixel (query + products on the page)', async () => {

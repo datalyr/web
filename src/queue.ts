@@ -103,6 +103,7 @@ export class EventQueue {
   private flushLock = false; // Mutex to prevent race conditions
   private offlineQueueLock = false; // Separate lock for offline queue operations
   private offlineProcessing = false; // re-entrancy guard for processOfflineQueue
+  private sendRest = false; // forceFlush: also send what does not fill a batch
   private inFlight: IngestEventPayload[] = []; // batch currently in _flight's keepalive fetch — forceFlush must NOT re-beacon it
   private enabled = true; // FIXED (consent): when false (opt-out / withdrawn analytics consent) all enqueue/flush/drain is a no-op
   private held = false; // disabled only until the visitor answers: keep what is queued (in memory), send and store nothing new
@@ -110,7 +111,7 @@ export class EventQueue {
   private consentCheck?: () => boolean; // live consent gate re-evaluated at DRAIN time (not just the latched `enabled`)
   private rateLimitedUntil = 0; // FIXED (429): skip flush/drain until the server's Retry-After window passes
   // permanent drops used to be invisible — a debug-gated log line and
-  // nothing else, so 11 days of 403s looked identical to a healthy queue. Counted
+  // nothing else, so a run of refusals looked identical to a healthy queue. Counted
   // here and exposed via getStats() so a drop is at least observable.
   private droppedEventCount = 0;
   private lastDropStatus: number | null = null;
@@ -373,7 +374,7 @@ export class EventQueue {
     while (more) {
       const delivered = await this._flush();
       more = delivered && this.enabled && this.networkStatus.isOnline &&
-        this.queue.length >= this.config.batchSize && Date.now() >= this.rateLimitedUntil;
+        this.queue.length >= (this.sendRest ? 1 : this.config.batchSize) && Date.now() >= this.rateLimitedUntil;
     }
   }
 
@@ -425,6 +426,7 @@ export class EventQueue {
     // `inFlight` is always the FRONT `batchSize` of this.queue while flushLock holds
     // (enqueue only pushes to the back; flushLock serializes _flush bodies).
     this.inFlight = events;
+    const clears = this.clears;
 
     try {
       await this.sendBatch(events);
@@ -435,6 +437,7 @@ export class EventQueue {
       return true;
     } catch (error) {
       this.log('Failed to send batch:', error);
+      if (clears !== this.clears) return false; // refused meanwhile: gone, whatever the answer
       // make the offline queue the SINGLE owner of these events. Previously
       // they stayed in the live queue AND were copied to the offline queue, so a
       // later success on both paths double-sent (relying on server-side dedup).
@@ -1076,12 +1079,14 @@ export class EventQueue {
         if (batch.length === 0) break;
         const taken = new Set(batch);
         this.offlineQueue = this.offlineQueue.filter(e => !taken.has(e));
+        const clears = this.clears;
 
         try {
           await this.sendBatch(batch);
           this.markSettled(batch);
           this.saveOfflineQueue();
         } catch (error) {
+          if (clears !== this.clears) break; // refused meanwhile: gone, whatever the answer
           // a permanently-rejected (4xx) batch must NOT go back to the head —
           // that would block every event behind it forever and hammer ingest every tick.
           // Drop it (already spliced off the front) and keep draining the rest.
@@ -1239,7 +1244,7 @@ export class EventQueue {
    *    backlog) and NEVER storage.remove() on a mere beacon enqueue. Beacon ONLY the LIVE
    *    queue best-effort — NOT the offline backlog: the backlog is already durable and
    *    the next-load drain delivers it exactly once, so beaconing it here too risked a
-   *    delivered-now-AND-re-drained-next-load double-send that, when >6h apart, outlives
+   *    delivered-now-AND-re-drained-next-load double-send that, when days apart, can outlive
    *    ingest's dedup window → a duplicate purchase. The next page load's response-checked
    *    drain (normal fetch, no 64KB cap) is the source of truth and clears the copy.
    *  - Both paths honor rateLimitedUntil (don't beacon/flush into the backoff window).
@@ -1258,7 +1263,13 @@ export class EventQueue {
       // persisted offline queue rather than erasing it. Within the 429 window, leave
       // everything parked.
       if (Date.now() < this.rateLimitedUntil) return;
-      await this.flush();
+      // A phone may end a hidden tab without another event: leave nothing waiting.
+      this.sendRest = true;
+      try {
+        await this.flush();
+      } finally {
+        this.sendRest = false;
+      }
       await this.processOfflineQueue();
       return;
     }
@@ -1301,9 +1312,9 @@ export class EventQueue {
     // beacon ONLY the LIVE queue (never-persisted events from THIS session). The
     // offline backlog is already durable and the next-load drain delivers it once, so
     // beaconing it here would double-send it — and a stale backlog event (e.g. a purchase
-    // parked during an outage) re-drained on a later day lands >6h from the beacon, past
+    // parked during an outage) re-drained much later can land past
     // ingest's dedup window. The live queue's beacon + its own next-load drain both land THIS
-    // session (<6h), so dedup absorbs that pair.
+    // session, so dedup absorbs that pair.
     // Within the 429 window, don't beacon into it — the persisted copy drains next load.
     // No live events: only the backlog remained. No beacon API: the next load sends the copy.
     if (live.length === 0 || Date.now() < this.rateLimitedUntil || !navigator.sendBeacon) {
@@ -1356,6 +1367,7 @@ export class EventQueue {
   clear(): void {
     this.clears++;
     this.queue = [];
+    this.inFlight = []; // always the front of the queue
     if (this.batchTimer) {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;

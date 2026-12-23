@@ -437,7 +437,7 @@ export interface PixelConfig {
   };
   ga4?: { enabled: boolean; measurement_id: string; events?: Record<string, string> };
   /** Present only for workspaces with an active Snapchat connection while the
-   *  Snap Pixel gate (ingest SNAPCHAT_BROWSER_PIXEL_ENABLED) is on. The pixel
+   *  Snap Pixel gate (a server switch) is on. The pixel
    *  lives in dl.pixels.<v>.js. */
   snapchat?: {
     enabled: boolean;

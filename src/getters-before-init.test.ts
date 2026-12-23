@@ -110,6 +110,13 @@ describe('getters before init()', () => {
       expect(localStorage.getItem('dl_dl_last_touch')).toBeNull();
     });
 
+    test('a yes through setConsent() before the store\'s answer keeps it', () => {
+      sdk.setConsent({ analytics: true, marketing: true });
+      answer(true);
+      sdk.track('signup_started');
+      expect(localStorage.getItem('dl_dl_last_touch')).toContain('partner');
+    });
+
     test('an opt-out in between drops it', () => {
       sdk.optOut();
       sdk.optIn();
