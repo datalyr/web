@@ -161,12 +161,12 @@ describe('setAttribution() with a source of its own, after a route change', () =
   };
 
   test.each([{ source: 'partner' }, { utm_source: 'partner' }])('%p takes nothing over from the ad', (given) => {
-    const base: Record<string, any> = moved().currentAttribution(given as any);
+    const base: Record<string, any> = (moved() as any).currentAttribution(given as any);
     for (const key of ['utm_source', 'utm_campaign', 'campaign', 'clickId', 'fbclid']) expect(base[key]).toBeUndefined();
   });
 
   test('another campaign of the same source replaces both names', () => {
-    const base: Record<string, any> = moved().currentAttribution({ campaign: 'summer' });
+    const base: Record<string, any> = (moved() as any).currentAttribution({ campaign: 'summer' });
     expect(base).toEqual(expect.objectContaining({ source: 'facebook', utm_source: 'facebook', clickId: 'X' }));
     expect(base.utm_campaign).toBeUndefined();
   });
