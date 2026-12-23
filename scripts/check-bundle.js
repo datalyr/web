@@ -53,6 +53,8 @@ const PIXELS_MARKERS = ['loader.iife.js', 's.axon.ai', 'static.ads-twitter.com',
 // and Reddit + Microsoft still to add (~1 KB gz each). The module loads only on
 // sites with a destination pixel configured, never with the core bundle.
 const MAX_PIXELS_GZIP_BYTES = 12 * 1024;
+// Every page of every site loads this file. 1.12.0: ~60 KB gz.
+const MAX_CORE_GZIP_BYTES = 64 * 1024;
 const MAX_REPLAY_GZIP_BYTES = 40 * 1024; // measured 1.8.0: ~28 KB gz; 1.9.0 (+ rrweb-snapshot for heat mode): ~37 KB gz; 1.9.1 (privacy scrub): ~38.3 KB gz; 1.9.2 (click fidelity): ~39.3 KB gz
 
 const args = process.argv.slice(2);
@@ -163,7 +165,12 @@ if (distMode) {
     const dl = path.join(distDir, 'datalyr.min.js');
     if (fs.existsSync(dl)) {
       const dlContent = fs.readFileSync(dl);
-      console.log(`  datalyr.min.js — ${dlContent.length} B min / ${require('zlib').gzipSync(dlContent, { level: 9 }).length} B gzip`);
+      const size = require('zlib').gzipSync(dlContent, { level: 9 }).length;
+      console.log(`  datalyr.min.js — ${dlContent.length} B min / ${size} B gzip`);
+      if (size > MAX_CORE_GZIP_BYTES) {
+        console.error(`✗ datalyr.min.js — gzip ${size} B > ${MAX_CORE_GZIP_BYTES} B budget`);
+        failures++;
+      }
     }
   }
 }
