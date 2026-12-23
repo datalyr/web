@@ -129,15 +129,36 @@ describe('EventQueue under load', () => {
   });
 
   test('while nothing can be sent, at most 2,000 events wait in memory, identity events last to go', async () => {
-    stubFetch(() => new Promise(() => undefined));
-    makeQueue({ criticalEvents: ['lead'], batchSize: 1000 });
-    for (let i = 0; i < 5000; i++) {
-      if (i === 1500) queue.enqueue(makeEvent('$identify'));
+    stubFetch(() => answer(403));
+    makeQueue({ criticalEvents: ['lead'] });
+    queue.enqueue(makeEvent());
+    await queue.flush(); // refused: the queue waits before the next try
+    for (let i = 0; i < 4000; i++) {
+      if (i === 1000) queue.enqueue(makeEvent('$identify'));
       queue.enqueue(makeEvent());
     }
-    expect(queue.getQueueSize()).toBe(3000); // 1,000 being sent + 2,000 waiting
+    expect(queue.getQueueSize()).toBe(2000);
     expect(queue.getStats().droppedEvents).toBe(2001);
-    expect((queue as any).queue[1000].event_name).toBe('$identify');
+    expect((queue as any).queue[0].event_name).toBe('$identify');
+  });
+
+  test('while sending works, a burst of 5,000 events loses none', async () => {
+    const batches = stubFetch(() => answer(200));
+    makeQueue();
+    const ids = Array.from({ length: 5000 }, () => { const e = makeEvent(); queue.enqueue(e); return e.event_id; });
+    await queue.flush();
+    await settle();
+    expect(queue.getStats().droppedEvents).toBe(0);
+    expect(new Set(batches.flat())).toEqual(new Set(ids));
+  });
+
+  test('one event just under the 1 MB limit is sent', async () => {
+    const batches = stubFetch(() => answer(200));
+    makeQueue();
+    const event = makeEvent('pageview', { text: 'x'.repeat(950_000) });
+    queue.enqueue(event);
+    await queue.flush();
+    expect(batches.flat()).toEqual([event.event_id]);
   });
 
   test('a purchase being sent is not sent a second time by the backlog drain', async () => {
