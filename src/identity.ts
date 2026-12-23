@@ -482,12 +482,9 @@ export class IdentityManager {
     // remove('dl_user_id_pii') deletes NOTHING because the write has not landed
     // → the write lands → next page load hydrates the previous user's address
     // and every event ships user_id = their email. Stamp the write and discard
-    // it if the identity moved on while it was in flight.
+    // it if the identity moved on while it was being encrypted.
     const generation = ++this.piiGeneration;
-    storage.setEncrypted('dl_user_id_pii', userId)
-      .then(() => {
-        if (generation !== this.piiGeneration) storage.remove('dl_user_id_pii');
-      })
+    storage.setEncrypted('dl_user_id_pii', userId, () => generation === this.piiGeneration)
       .catch(() => {
         // No crypto.subtle (http://, legacy browser) or a storage failure. Drop
         // the at-rest copy rather than falling back to plaintext PII — but only
@@ -610,6 +607,10 @@ export class IdentityManager {
       if (this.isSuperseded(generation)) return;
       if (typeof stored === 'string' && stored && !this.userId) {
         this.userId = stored;
+      } else if (stored === null && this.getPersistableAnonymousId()) {
+        // Written under another visitor id's key: it can never be read again. (Not when
+        // another tab has moved this browser to a new visitor: then it is that user's.)
+        storage.remove('dl_user_id_pii');
       }
     } catch {
       // Undecryptable (rotated key, corrupt blob) — stay anonymous.

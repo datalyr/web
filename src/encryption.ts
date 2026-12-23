@@ -9,9 +9,22 @@
  * Primary defense is preventing XSS (see container.ts sandboxing).
  */
 
+/**
+ * The shape encrypt() writes: base64 of a 12-byte IV, a 16-byte tag and at least one byte.
+ * A value of this shape that does not decrypt was written under another key. Anything else
+ * (a JSON object, an email address) is a plain value from before encryption existed.
+ */
+function looksEncrypted(value: string): boolean {
+  return value.length >= 40 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
 export class DataEncryption {
   private key: CryptoKey | null = null;
   private salt: Uint8Array | null = null;
+  // The key being derived. encrypt() and decrypt() wait for it, so a call made right after
+  // init() or reset() uses the right key. Never rejects.
+  private pending: Promise<void> | null = null;
+  private keyRequest = 0; // a newer initialize() or destroy() wins over one still running
 
   /**
    * Initialize encryption with workspace-specific key
@@ -21,7 +34,22 @@ export class DataEncryption {
    * @param workspaceId - Used to derive encryption key
    * @param deviceId - Device-specific identifier for key derivation
    */
-  async initialize(workspaceId: string, deviceId: string): Promise<void> {
+  initialize(workspaceId: string, deviceId: string): Promise<void> {
+    const request = ++this.keyRequest;
+    const run = this.deriveKey(workspaceId, deviceId, request);
+    const pending = run.catch(() => undefined).then(() => {
+      if (this.pending === pending) this.pending = null;
+    });
+    this.pending = pending;
+    return run;
+  }
+
+  /** Wait for the newest key, also when a newer one is asked for meanwhile. */
+  private async ready(): Promise<void> {
+    while (this.pending) await this.pending;
+  }
+
+  private async deriveKey(workspaceId: string, deviceId: string, request: number): Promise<void> {
     if (!crypto.subtle) {
       const error = new Error('Web Crypto API not available - encryption cannot be initialized');
       console.error('[Datalyr Encryption]', error.message);
@@ -59,7 +87,7 @@ export class DataEncryption {
       );
 
       // Derive actual encryption key using PBKDF2 with random salt
-      this.key = await crypto.subtle.deriveKey(
+      const key = await crypto.subtle.deriveKey(
         {
           name: 'PBKDF2',
           salt: this.salt as BufferSource, // FIXED: Random per-device salt instead of static
@@ -71,10 +99,11 @@ export class DataEncryption {
         false,
         ['encrypt', 'decrypt']
       );
+      if (request === this.keyRequest) this.key = key;
 
     } catch (error) {
       console.error('[Datalyr Encryption] Failed to initialize:', error);
-      this.key = null;
+      if (request === this.keyRequest) this.key = null;
       throw error; // FIXED: Fail loudly
     }
   }
@@ -89,6 +118,7 @@ export class DataEncryption {
    * @throws Error if encryption is not available or fails
    */
   async encrypt(data: any): Promise<string> {
+    if (this.pending) await this.ready();
     if (!this.key || !crypto.subtle) {
       // FIXED: Fail loudly instead of silently storing unencrypted
       throw new Error('Encryption not initialized - cannot encrypt sensitive data');
@@ -131,9 +161,13 @@ export class DataEncryption {
    *
    * @param encryptedData - Base64-encoded encrypted data
    * @returns Decrypted data (parsed as JSON if possible)
+   * @throws Error when the value is encrypted under another key: the encrypted text must
+   *   never be mistaken for the value itself (it was used as the user id)
    */
   async decrypt(encryptedData: string): Promise<any> {
+    if (this.pending) await this.ready();
     if (!this.key || !crypto.subtle) {
+      if (looksEncrypted(encryptedData)) throw new Error('Encryption not initialized - cannot read this value');
       // Backwards compatibility: Try to parse as unencrypted JSON
       console.warn('[Datalyr Encryption] Decryption not available - reading potentially unencrypted data');
       try {
@@ -170,6 +204,7 @@ export class DataEncryption {
       }
 
     } catch (error) {
+      if (looksEncrypted(encryptedData)) throw new Error('Encrypted with another key');
       // Backwards compatibility: Try to parse as unencrypted (for migration)
       console.warn('[Datalyr Encryption] Decryption failed - attempting to read as unencrypted data (migration mode)');
       try {
@@ -219,6 +254,8 @@ export class DataEncryption {
    * FIXED (SEC-03): Also clears salt reference
    */
   destroy(): void {
+    this.keyRequest += 1;
+    this.pending = null;
     this.key = null;
     this.salt = null;
   }

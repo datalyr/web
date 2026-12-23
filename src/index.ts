@@ -106,6 +106,11 @@ const SDK_VERSION = '__SDK_VERSION__';
 // the next createDatalyrInstance() (see destroy()).
 let orphanedEarlyCalls: EarlyCall[] | null = null;
 
+/** Stored user traits, or {} for anything that is not an object (unreadable, corrupt). */
+function plainTraits(value: unknown): Record<string, any> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
+}
+
 class Datalyr {
   private config!: DatalyrConfig;
   private identity!: IdentityManager;
@@ -123,6 +128,7 @@ class Datalyr {
   private explicitConfigKeys: ReadonlySet<string> = new Set();
   private superProperties: Record<string, any> = {};
   private userProperties: Record<string, any> = {};
+  private traitsVersion = 0; // moves on with every write, logout, opt-out and withdrawn consent
   private optedOut = false;
   // Consent preferences (setConsent). null = not set → no consent-based restriction.
   private consent: ConsentConfig | null = null;
@@ -521,16 +527,26 @@ class Datalyr {
         // (SPA tracking, container/pixels, initial pageview) still runs. (http:// fix)
         try {
           const deviceId = this.identity.getAnonymousId();
+          const loadedUserId = this.identity.getUserId();
+          const storedEmailId = storage.getString('dl_user_id_pii');
+          // Read before the wait: an identify() right after init() lands during it, and the
+          // stored traits must not replace the ones it just set.
+          const traitGeneration = this.identity.getIdentityGeneration();
           await dataEncryption.initialize(this.config.workspaceId, deviceId);
           // D01: the traits read is async and reset() is not. A logout landing
           // during this await used to be undone by the assignment below, so the
           // logged-out user's traits (name, email, plan) kept riding the next —
           // anonymous — visitor's events. Same generation stamp as the user-id
           // hydration: drop the result if the identity moved while we waited.
-          const traitGeneration = this.identity.getIdentityGeneration();
-          const storedTraits = await storage.getEncrypted('dl_user_traits', {});
+          const storedTraits = plainTraits(await storage.getEncrypted('dl_user_traits', {}));
           if (this.identity.getIdentityGeneration() === traitGeneration) {
             this.userProperties = storedTraits;
+          } else if (Object.keys(storedTraits).length > 0 && this.identity.getAnonymousId() === deviceId &&
+              await this.isStoredUser(loadedUserId, storedEmailId)) {
+            // init() then identify() of the SAME user: keep the traits stored earlier and let
+            // this call's win, or the write waiting behind the key would erase them.
+            this.userProperties = { ...storedTraits, ...this.userProperties };
+            this.storeTraits().catch(() => undefined);
           }
           // restore a PII user id that was persisted encrypted. Must run
           // here — it needs dataEncryption to be initialized, so it cannot happen
@@ -544,7 +560,7 @@ class Datalyr {
         } catch (encErr) {
           console.warn('[Datalyr] Encryption unavailable (non-secure context?); continuing WITHOUT PII-at-rest encryption:', encErr);
           this.identity.markHydrationSettled();
-          this.userProperties = storage.get('dl_user_traits', {});
+          this.userProperties = { ...plainTraits(storage.get('dl_user_traits', {})), ...this.userProperties };
         }
 
         // Setup SPA tracking if enabled
@@ -666,7 +682,7 @@ class Datalyr {
       } catch (error) {
         console.error('[Datalyr] Async initialization failed:', error);
         // Fallback: Load unencrypted and continue
-        this.userProperties = storage.get('dl_user_traits', {});
+        this.userProperties = { ...plainTraits(storage.get('dl_user_traits', {})), ...this.userProperties };
       }
     })();
 
@@ -1109,6 +1125,19 @@ class Datalyr {
     this.identifyAs(userId, traits, options?.provisional === true ? 'provisional' : null);
   }
 
+  /** Is the current user the one stored when this page opened? An email id is stored encrypted. */
+  private async isStoredUser(loadedUserId: string | null, storedEmailId: string | null): Promise<boolean> {
+    let stored: unknown = loadedUserId;
+    if (!stored && storedEmailId) stored = await dataEncryption.decrypt(storedEmailId).catch(() => null);
+    return typeof stored === 'string' && stored !== '' && this.identity.getUserId() === stored;
+  }
+
+  /** Store the traits encrypted. A write overtaken by a newer one, or by a logout, is not stored. */
+  private async storeTraits(): Promise<void> {
+    const version = ++this.traitsVersion;
+    await storage.setEncrypted('dl_user_traits', this.userProperties, () => version === this.traitsVersion);
+  }
+
   private identifyAs(userId: string, traits: UserTraits = {}, kind: UserIdKind): void {
     if (!this.initialized) {
       console.warn('[Datalyr] SDK not initialized. Call init() first.');
@@ -1186,7 +1215,7 @@ class Datalyr {
       // SEC-03 Fix: Store user properties encrypted (contains PII)
       // FIXED (H2): Fail loudly instead of silent fallback to unencrypted
       this.userProperties = { ...this.userProperties, ...traits };
-      storage.setEncrypted('dl_user_traits', this.userProperties).catch(error => {
+      this.storeTraits().catch(error => {
         console.error('[Datalyr] Failed to encrypt user traits - NOT storing unencrypted PII:', error);
         console.error('[Datalyr] User traits will only persist in memory until page reload');
         // DO NOT fallback to unencrypted storage - this would expose PII
@@ -1415,6 +1444,11 @@ class Datalyr {
       }, () => `anon_${generateUUID()}`);
     }
     this.identity.reset();
+    // The storage key is derived from the visitor id, which just changed. Without a new key
+    // the next user's email would be stored under the old one and be unreadable on the next page.
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      dataEncryption.initialize(this.config.workspaceId, this.identity.getAnonymousId()).catch(() => undefined);
+    }
     this.attribution.resetKlaviyoSessionToken(); // FX-126 verify N3
     this.syncInAppHandoff(); // the URL must not keep the pre-reset visitor id
     // Replay: drop what was recorded for the previous user now; the new recording (new
@@ -1422,6 +1456,7 @@ class Datalyr {
     // rotates, so none of the next user's events are sent under the old session.
     this.replay?.stop(true);
     this.userProperties = {};
+    this.traitsVersion += 1;
     // Clear super properties too — they'd otherwise keep attaching the previous user's
     // values to the next user's events (cross-user contamination on shared devices).
     this.superProperties = {};
@@ -1655,6 +1690,7 @@ class Datalyr {
     this.disposeMarketingLinkDecorators();
     // Purge PII at rest.
     this.userProperties = {};
+    this.traitsVersion += 1;
     // D02: deleting the keys is not enough on its own — an encrypted hydration
     // started during init() may still be in flight, and it would restore the
     // opted-out visitor's email a tick after we erased it. Bumping the identity
@@ -1787,6 +1823,7 @@ class Datalyr {
     this.autoIdentify = undefined;
     this.autoIdentifyStopped = true;
     this.userProperties = {};
+    this.traitsVersion += 1;
     // D02: see optOut() — the in-flight encrypted hydration has to be
     // invalidated too, or it restores the user we just purged.
     this.identity.invalidateIdentity();
@@ -3889,6 +3926,7 @@ class Datalyr {
     // Clear any remaining data
     this.superProperties = {};
     this.userProperties = {};
+    this.traitsVersion += 1;
     this.errors = [];
     this.earlyCalls = null;
     this.extraLinkSignals = false;
