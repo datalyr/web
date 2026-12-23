@@ -91,5 +91,6 @@ test('environment: refuses unless a publish needs an approval and a chosen branc
   assert.match(environmentVerdict({ message: 'Not Found', status: '404' }, 'npm-publish'), /does not exist/);
   assert.match(environmentVerdict({ ...good, protection_rules: [] }, 'npm-publish'), /no required reviewers/);
   assert.match(environmentVerdict({ ...good, protection_rules: [{ type: 'required_reviewers', reviewers: [] }] }, 'npm-publish'), /no required reviewers/);
-  assert.match(environmentVerdict({ ...good, deployment_branch_policy: null }, 'npm-publish'), /every branch/);
+  assert.match(environmentVerdict({ ...good, deployment_branch_policy: null }, 'npm-publish'), /not limited to chosen branches/);
+  assert.match(environmentVerdict({ ...good, deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } }, 'npm-publish'), /not limited/);
 });

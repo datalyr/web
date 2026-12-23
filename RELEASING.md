@@ -17,7 +17,8 @@ The workflow refuses, before publishing anything, when:
 - the version is not higher than every version on npm, or npm cannot be read;
 - `CHANGELOG.md` has no text under `## <version>`;
 - the newest CI run on that exact commit did not succeed;
-- the `npm-publish` environment has no required reviewers, or accepts every branch.
+- the `npm-publish` environment has no required reviewers, or is not limited to
+  chosen branches.
 
 It then tests, builds and packs once, and publishes exactly that file.
 
@@ -27,7 +28,8 @@ In this order: the environment is what makes a publish need an approval.
 
 1. GitHub, Settings > Environments: create `npm-publish`, add the people who may
    approve a publish as required reviewers, turn on "Prevent self-review" if there is
-   more than one, and allow deployments from `main` only.
+   more than one, and under deployment branches choose
+   "Selected branches" with `main` only (not "Protected branches only").
 2. npmjs.com, `@datalyr/web` > Settings > Trusted publisher > GitHub Actions:
    organisation `datalyr`, repository `web`, workflow `publish.yml`, environment
    `npm-publish`. No npm token is stored anywhere.

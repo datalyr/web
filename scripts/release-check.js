@@ -82,7 +82,8 @@ function environmentVerdict(answer, name) {
   if (!answer || answer.name !== name) return `the environment "${name}" does not exist; ${setUp}`;
   const approval = (answer.protection_rules || []).find((r) => r && r.type === 'required_reviewers');
   if (!approval || !(approval.reviewers || []).length) return `the environment "${name}" has no required reviewers; ${setUp}`;
-  if (!answer.deployment_branch_policy) return `the environment "${name}" accepts every branch; ${setUp}`;
+  // "Protected branches only" accepts every branch while no branch has a classic protection rule.
+  if (!(answer.deployment_branch_policy || {}).custom_branch_policies) return `the environment "${name}" is not limited to chosen branches; ${setUp}`;
   return null;
 }
 
