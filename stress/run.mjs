@@ -5,7 +5,9 @@
  *   node stress/run.mjs dist/datalyr.min.js             all scenarios, one after another
  *   node stress/run.mjs dist/datalyr.min.js burst tabs  only these
  *
- * Prints one table: events lost and doubled, memory, queue sizes and script time.
+ * Prints one table. For every scenario: events that arrived, that still wait in the
+ * browser when the test stops, and that are gone (dropped at a limit, or lost); also
+ * requests, memory, queue sizes and script time. Default settings, unless it says so.
  * Needs Node 22 and Chrome (CHROME=/path/to/chrome if it is not found). No packages.
  */
 import { createServer } from 'node:http';
@@ -158,12 +160,13 @@ async function visitor() {
 }
 
 const rows = [];
-function count(tracked) {
+function count(tracked, stats = {}) {
   const steps = [...received.values()].filter((e) => typeof e.n === 'string');
-  const unique = new Set(steps.map((e) => e.n)).size;
-  return { tracked, arrived: unique, lost: tracked - unique,
-    sentTwice: steps.filter((e) => e.times > 1).length, // same event id: a server that knows ids counts it once
-    doubled: steps.length - unique }; // two ids for one event: would be counted twice
+  const arrived = new Set(steps.map((e) => e.n)).size;
+  const waiting = Math.min((stats.queued ?? 0) + (stats.offline ?? 0), tracked - arrived);
+  return { tracked, arrived, waiting, gone: tracked - arrived - waiting,
+    repeats: steps.filter((e) => e.times > 1).length, // same event id: the server counts it once
+    secondId: steps.length - arrived }; // two ids for one event: would be counted twice
 }
 async function scenario(name, about, body) {
   if (only.length && !only.includes(name)) return;
@@ -179,6 +182,7 @@ async function scenario(name, about, body) {
   mode = 'ok';
   await who.close().catch(() => undefined);
   rows.push({ name, about, ...result, requests, seconds: Math.round((Date.now() - started) / 100) / 10 });
+  if (result.error) process.exitCode = 1;
   console.error(name, JSON.stringify(rows.at(-1)));
 }
 const ms = (n) => Math.round(n * 10) / 10;
@@ -203,8 +207,9 @@ await scenario('burst', '20,000 events in one go, good connection', async (who) 
   const before = await tab.heap();
   const loopMs = ms(await tab.run(`window.longest = 0; new PerformanceObserver(l => l.getEntries().forEach(e => { window.longest = Math.max(window.longest, e.duration); })).observe({ type: 'longtask', buffered: false }); return burst(20000)`));
   const peakQueue = (await tab.stats()).queued;
+  const heapFullMB = ms(await tab.heap() - before);
   const s = await tab.drained(40);
-  return { ...count(20000), loopMs, peakQueue, left: s.queued + s.offline, dropped: s.droppedEvents, longestTaskMs: ms(await tab.run('return window.longest')), heapGrowthMB: ms(await tab.heap() - before) };
+  return { ...count(20000, s), loopMs, peakQueue, heapFullMB, heapEndMB: ms(await tab.heap() - before) };
 });
 
 await scenario('steady', '50 events every 20 ms for 30 s (75,000)', async (who) => {
@@ -216,20 +221,18 @@ await scenario('steady', '50 events every 20 ms for 30 s (75,000)', async (who) 
   for (let i = 0; i < 40; i++) { await sleep(1000); peakQueue = Math.max(peakQueue, (await tab.stats()).queued); if (await tab.run('return window.sent') >= 75000) break; }
   await tab.run('clearInterval(window.timer)');
   const tracked = await tab.run('return window.sent');
+  const heapFullMB = ms(await tab.heap() - before);
   const s = await tab.drained(30);
-  return { ...count(tracked), peakQueue, left: s.queued + s.offline, dropped: s.droppedEvents, heapGrowthMB: ms(await tab.heap() - before) };
+  return { ...count(tracked, s), peakQueue, heapFullMB, heapEndMB: ms(await tab.heap() - before) };
 });
 
-await scenario('slow', '1,000 events, every answer takes 1 s', async (who) => {
+await scenario('slow', '200 events, every answer takes 1 s', async (who) => {
   const tab = await who.tab();
   await tab.open();
   mode = 'slow';
-  await tab.run('burst(1000)');
-  await sleep(10_000);
-  const left = (await tab.stats()).queued;
-  mode = 'ok';
-  const s = await tab.drained(30);
-  return { ...count(1000), waitingAfter10s: left, left: s.queued + s.offline, dropped: s.droppedEvents };
+  await tab.run('burst(200)');
+  const s = await tab.drained(40);
+  return count(200, s);
 });
 
 for (const [name, answer, about] of [['limited', 'limited', '429 for 20 s, one event every 5 ms'], ['broken', 'broken', '500 for 20 s, one event every 5 ms']]) {
@@ -248,12 +251,12 @@ for (const [name, answer, about] of [['limited', 'limited', '429 for 20 s, one e
     const storedKB = ms(await tab.stored() / 1000);
     mode = 'ok';
     const s = await tab.drained(45);
-    return { ...count(tracked), requestsWhileRefused: whileRefused, peakQueue, storedKB, left: s.queued + s.offline, dropped: s.droppedEvents, heapGrowthMB };
+    return { ...count(tracked, s), requestsWhileRefused: whileRefused, peakQueue, storedKB, heapFullMB: heapGrowthMB };
   });
 }
 
-await scenario('offline', '300 events with no connection, then the page is opened again', async (who) => {
-  const tab = await who.tab({ init: { maxOfflineQueueSize: 1000 } });
+for (const limit of [100, 1000]) await scenario('offline', `300 events with no connection, then the page is opened again; at most ${limit} stored${limit === 100 ? ' (the default)' : ''}`, async (who) => {
+  const tab = await who.tab({ init: { maxOfflineQueueSize: limit } });
   await tab.open();
   await tab.offline(true);
   await tab.run('burst(300)');
@@ -261,35 +264,36 @@ await scenario('offline', '300 events with no connection, then the page is opene
   await tab.offline(false);
   await tab.open();
   const s = await tab.drained(20);
-  return { ...count(300), left: s.queued + s.offline, dropped: s.droppedEvents };
+  return count(300, s);
 });
 
 await scenario('leave', '20 times: 60 events, then straight to the next page', async (who) => {
-  const tab = await who.tab({ init: { maxOfflineQueueSize: 1000 } });
+  const tab = await who.tab();
   await tab.open();
   for (let i = 0; i < 20; i++) {
     await tab.run('burst(60)');
     await tab.open(`/?page=${i}`);
   }
   const s = await tab.drained(20);
-  return { ...count(1200), left: s.queued + s.offline };
+  return count(1200, s);
 });
 
-await scenario('tabs', '25 tabs of one visitor, 200 events in each, the server answers 500 at first', async (who) => {
+await scenario('tabs', '25 tabs of one visitor, 40 events in each, the server answers 500 for the first 4 s', async (who) => {
   const tabs = [];
-  for (let i = 0; i < 25; i++) { const tab = await who.tab({ init: { maxOfflineQueueSize: 10_000, retryDelay: 200, maxRetries: 2 } }); await tab.open(); tabs.push(tab); }
+  for (let i = 0; i < 25; i++) { const tab = await who.tab(); await tab.open(); tabs.push(tab); }
   mode = 'broken';
-  await Promise.all(tabs.map((tab) => tab.run('burst(200)')));
+  await Promise.all(tabs.map((tab) => tab.run('burst(40)')));
   await sleep(4000);
   mode = 'ok';
   await Promise.all(tabs.map((tab) => tab.run('burst(1); await datalyr.flush()')));
-  await Promise.all(tabs.map((tab) => tab.drained(30)));
+  const all = await Promise.all(tabs.map((tab) => tab.drained(45)));
+  const s = { queued: all.reduce((n, t) => n + t.queued, 0), offline: all.reduce((n, t) => n + t.offline, 0) };
   const visitors = new Set(await Promise.all(tabs.map((tab) => tab.run('return datalyr.getAnonymousId()')))).size;
   const sessions = new Set(await Promise.all(tabs.map((tab) => tab.run('return datalyr.getSessionId()')))).size;
-  return { ...count(25 * 201), visitors, sessions };
+  return { ...count(25 * 41, s), visitors, sessions };
 });
 
-await scenario('full', 'browser storage full, 500 events, the server answers 500 at first', async (who) => {
+await scenario('full', 'browser storage full, 500 events, the server answers 500 for the first 4 s', async (who) => {
   const tab = await who.tab({ before: `let size = 1 << 20; while (size > 0) { try { localStorage.setItem('fill' + size + Math.random(), 'x'.repeat(size)); } catch { size >>= 1; } }` });
   const initMs = ms(await tab.open());
   mode = 'broken';
@@ -297,10 +301,10 @@ await scenario('full', 'browser storage full, 500 events, the server answers 500
   await sleep(4000);
   mode = 'ok';
   const s = await tab.drained(45);
-  return { ...count(500), initMs, left: s.queued + s.offline, dropped: s.droppedEvents };
+  return { ...count(500, s), initMs };
 });
 
-await scenario('odd', 'huge and strange values; each must arrive or be dropped, none may stop the rest', async (who) => {
+await scenario('odd', '19 huge or strange values and 50 ordinary events: none may stop the rest', async (who) => {
   const tab = await who.tab();
   await tab.open();
   const outcome = await tab.run(`
@@ -325,7 +329,7 @@ await scenario('odd', 'huge and strange values; each must arrive or be dropped, 
   const arrived = new Set([...received.values()].map((e) => e.n));
   const missing = Object.keys(outcome).filter((name) => !arrived.has(name));
   const slowest = Object.entries(outcome).sort((a, b) => b[1][0] - a[1][0])[0];
-  return { ...count(Object.keys(outcome).length + 50), missing: missing.join(' ') || 'none', threw: Object.entries(outcome).filter(([, v]) => v[1]).map(([k]) => k).join(' ') || 'none', slowestMs: `${slowest[1][0]} (${slowest[0]})`, dropped: s.droppedEvents, left: s.queued + s.offline, largestRequestKB: Math.round(largest / 1000), refusedTooLarge: refusedLarge };
+  return { ...count(Object.keys(outcome).length + 50, s), missing: missing.join(' ') || 'none', threw: Object.entries(outcome).filter(([, v]) => v[1]).map(([k]) => k).join(' ') || 'none', slowestMs: `${slowest[1][0]} (${slowest[0]})`, largestRequestKB: Math.round(largest / 1000), refusedTooLarge: refusedLarge };
 });
 
 await scenario('blocked', 'storage and cookies blocked (sandboxed frame)', async (who) => {
@@ -345,4 +349,4 @@ await sleep(500);
 rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
 for (const { name, about, ...figures } of rows) console.log(`${name.padEnd(8)} ${about}\n         ${Object.entries(figures).map(([k, v]) => `${k} ${v}`).join(' · ')}`);
 if (process.env.OUT) writeFileSync(process.env.OUT, JSON.stringify(rows, null, 2));
-process.exit(0);
+process.exit(process.exitCode ?? 0);
