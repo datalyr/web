@@ -75,6 +75,20 @@ describe('tracking is allowed only after a route change', () => {
     expect(lastTouch()).toEqual(expect.objectContaining({ source: 'google', medium: 'organic' }));
   });
 
+  test('also when the page asked for the attribution before', () => {
+    const attr = open('/', 'https://www.google.com/');
+    attr.captureAttribution(); // getAttribution(): stores nothing
+    expect(navigate(attr, '/pricing')).toEqual(expect.objectContaining({ source: 'google', medium: 'organic' }));
+    expect(lastTouch()).toEqual(expect.objectContaining({ source: 'google', medium: 'organic' }));
+  });
+
+  test('a label on a link inside the site is still only a label', () => {
+    const attr = open('/', '');
+    attr.getAttributionData();
+    expect(navigate(attr, '/signup?source=navbar').source).toBe('navbar');
+    expect(lastTouch()).toBeNull();
+  });
+
   test('it does not replace a stored ad click', () => {
     open('/?gclid=paid', 'https://www.google.com/').getAttributionData();
     navigate(open('/', 'https://www.google.com/'), '/pricing');
@@ -146,6 +160,7 @@ describe('getAttribution() and setAttribution() after a route change', () => {
     instance.attribution.clearCache();
     expect(instance.getAttribution()).toEqual(expect.objectContaining(expected));
     expect(instance.getAttribution().landingPath).toBe('/pricing');
+    expect(() => instance.setAttribution(null)).not.toThrow();
     instance.setAttribution({ campaign: 'x' });
     expect(lastTouch()).toEqual(expect.objectContaining({ ...expected, campaign: 'x' }));
     instance.destroy();
