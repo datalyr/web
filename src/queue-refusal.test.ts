@@ -1,0 +1,110 @@
+/**
+ * A batch waiting for its next try when the visitor answers.
+ */
+
+export {};
+
+import { EventQueue } from './queue';
+import type { IngestEventPayload } from './types';
+
+let seq = 0;
+function makeEvent(name = 'pageview'): IngestEventPayload {
+  seq += 1;
+  return {
+    workspace_id: 'ws_test', event_id: `evt_${seq}`, event_name: name, event_data: { n: seq },
+    source: 'web', timestamp: new Date(1_800_000_000_000 + seq).toISOString(),
+  } as unknown as IngestEventPayload;
+}
+
+describe('a visitor answers while a batch waits for its next try', () => {
+  const originalFetch = global.fetch;
+  let queue: EventQueue;
+  let sent: string[][];
+  let status: number;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    localStorage.clear();
+    sent = [];
+    status = 500;
+    global.fetch = jest.fn(async (_url: string, init: any) => {
+      sent.push(JSON.parse(init.body).events.map((e: IngestEventPayload) => e.event_id));
+      return { ok: status < 300, status, statusText: 'x', headers: { get: () => null } };
+    }) as unknown as typeof fetch;
+    queue = new EventQueue({
+      workspaceId: 'ws_test', endpoint: 'https://ingest.example.com', batchSize: 10,
+      flushInterval: 3_600_000, maxRetries: 5, retryDelay: 1000,
+    });
+  });
+
+  afterEach(() => {
+    queue.clear();
+    queue.destroy();
+    global.fetch = originalFetch;
+    jest.useRealTimers();
+    localStorage.clear();
+  });
+
+  const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+  /** Long enough for every retry of the first batch. */
+  const wait = async () => { for (let i = 0; i < 12; i++) { jest.advanceTimersByTime(10_000); await settle(); } };
+
+  /** What optOut() and a withdrawn consent do. */
+  function refuse(): void {
+    queue.setEnabled(false);
+    queue.clear();
+    queue.clearOffline();
+  }
+
+  test.each(['pageview', 'purchase'])('refused: a %s is not sent again, nor stored', async (name) => {
+    queue.enqueue(makeEvent(name));
+    void queue.flush();
+    await settle();
+    expect(sent).toHaveLength(1);
+
+    refuse();
+    await wait();
+    expect(sent).toHaveLength(1);
+    expect(localStorage.getItem('dl_dl_offline_queue')).toBeNull();
+  });
+
+  test('refused, then allowed again: the old batch stays gone, new events go', async () => {
+    queue.enqueue(makeEvent());
+    void queue.flush();
+    await settle();
+    refuse();
+    queue.setEnabled(true);
+    status = 200;
+    const later = makeEvent();
+    queue.enqueue(later);
+    await wait();
+    void queue.flush();
+    await settle();
+    expect(sent.slice(1)).toEqual([[later.event_id]]);
+  });
+
+  test('asked again: the batch waits for the answer, then goes', async () => {
+    const event = makeEvent();
+    queue.enqueue(event);
+    void queue.flush();
+    await settle();
+    queue.hold();
+    await wait();
+    expect(sent).toHaveLength(1);
+
+    status = 200;
+    queue.setEnabled(true);
+    void queue.flush();
+    await settle();
+    expect(sent.slice(1)).toEqual([[event.event_id]]);
+  });
+
+  test('no answer in between: it is retried as before', async () => {
+    queue.enqueue(makeEvent());
+    void queue.flush();
+    await settle();
+    status = 200;
+    await wait();
+    expect(sent).toHaveLength(2);
+  });
+});
