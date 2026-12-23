@@ -2,7 +2,7 @@
 // Run with: node --test scripts/*.test.js
 const test = require('node:test');
 const assert = require('node:assert');
-const { checkVersion, changelogSection, npmVerdict, ciVerdict } = require('./release-check.js');
+const { checkVersion, changelogSection, npmVerdict, ciVerdict, environmentVerdict } = require('./release-check.js');
 
 test('version must be plain and equal package.json', () => {
   assert.strictEqual(checkVersion('1.11.0', '1.11.0'), null);
@@ -79,4 +79,17 @@ test('the newest run on the commit decides', () => {
   assert.strictEqual(ciVerdict(successAfterFailure, SHA), null);
   const running = [run(SHA, '2026-12-03T00:00:00Z', 'in_progress', null), ...successAfterFailure];
   assert.match(ciVerdict(running, SHA), /still in_progress/);
+});
+
+test('environment: refuses unless a publish needs an approval and a chosen branch', () => {
+  const good = {
+    name: 'npm-publish',
+    protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User' }] }, { type: 'branch_policy' }],
+    deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  };
+  assert.equal(environmentVerdict(good, 'npm-publish'), null);
+  assert.match(environmentVerdict({ message: 'Not Found', status: '404' }, 'npm-publish'), /does not exist/);
+  assert.match(environmentVerdict({ ...good, protection_rules: [] }, 'npm-publish'), /no required reviewers/);
+  assert.match(environmentVerdict({ ...good, protection_rules: [{ type: 'required_reviewers', reviewers: [] }] }, 'npm-publish'), /no required reviewers/);
+  assert.match(environmentVerdict({ ...good, deployment_branch_policy: null }, 'npm-publish'), /every branch/);
 });

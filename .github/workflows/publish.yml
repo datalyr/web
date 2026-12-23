@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read # read the CI runs for this commit
+      actions: read # read the CI runs for this commit, and the environment
     outputs:
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
@@ -85,6 +85,15 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
             | node scripts/release-check.js ci "$GITHUB_SHA"
+
+      # GitHub creates a missing environment by itself, open to everybody.
+      - name: Refuse unless the npm-publish environment asks for an approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          { gh api "repos/$GITHUB_REPOSITORY/environments/npm-publish" || true; } \
+            | node scripts/release-check.js environment npm-publish
 
       - run: npm ci
       - run: npm test -- --ci

@@ -15,6 +15,10 @@
  *   node scripts/release-check.js ci <sha> < runs.json
  *       runs.json is the GitHub API answer for the CI workflow's runs. The
  *       newest run on exactly <sha> must have completed with success.
+ *   node scripts/release-check.js environment <name> < environment.json
+ *       environment.json is the GitHub API answer for the environment the publish job
+ *       runs in. It must have required reviewers and a limit on branches. (GitHub creates
+ *       a missing environment by itself, with neither.)
  */
 const fs = require('fs');
 const path = require('path');
@@ -72,6 +76,16 @@ function ciVerdict(answer, sha) {
   return null;
 }
 
+/** null when a publish needs an approval and a protected branch, else the reason. */
+function environmentVerdict(answer, name) {
+  const setUp = 'see "Setup" in RELEASING.md';
+  if (!answer || answer.name !== name) return `the environment "${name}" does not exist; ${setUp}`;
+  const approval = (answer.protection_rules || []).find((r) => r && r.type === 'required_reviewers');
+  if (!approval || !(approval.reviewers || []).length) return `the environment "${name}" has no required reviewers; ${setUp}`;
+  if (!answer.deployment_branch_policy) return `the environment "${name}" accepts every branch; ${setUp}`;
+  return null;
+}
+
 function main(argv) {
   const [cmd, arg, out] = argv;
   const root = path.join(__dirname, '..');
@@ -89,8 +103,10 @@ function main(argv) {
   } else if (cmd === 'ci') {
     if (!/^[0-9a-f]{40}$/.test(arg || '')) reason = `"${arg}" is not a full commit sha`;
     else reason = ciVerdict(JSON.parse(fs.readFileSync(0, 'utf8')), arg);
+  } else if (cmd === 'environment') {
+    reason = environmentVerdict(JSON.parse(fs.readFileSync(0, 'utf8')), arg);
   } else {
-    reason = 'usage: release-check.js version|changelog|npm|ci <arg>';
+    reason = 'usage: release-check.js version|changelog|npm|ci|environment <arg>';
   }
   if (reason) {
     console.error(`Refusing to release: ${reason}`);
@@ -102,4 +118,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { checkVersion, changelogSection, npmVerdict, ciVerdict };
+module.exports = { checkVersion, changelogSection, npmVerdict, ciVerdict, environmentVerdict };
