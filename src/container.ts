@@ -2009,12 +2009,11 @@ export class ContainerManager {
     }
 
     if (typeof value === 'string') {
-      // Remove potential XSS patterns
+      // Remove markup. (Values go to the pixels' own functions, never into the page.)
       return value
         .replace(/<script[^>]*>.*?<\/script>/gi, '')
         .replace(/<[^>]+>/g, '')
         .replace(/javascript:/gi, '')
-        .replace(/on\w+\s*=/gi, '')
         .substring(0, 1000);
     }
 
