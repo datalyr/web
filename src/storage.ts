@@ -19,7 +19,11 @@ interface StorageWrapper {
 
 class SafeStorage implements StorageWrapper {
   private storage: Storage | null;
+  // Every value when there is no storage; with storage, only the values the browser
+  // refused to write (storage full). Those are newer than the stored copy, so reads use
+  // them first, and a later successful write or a remove clears them.
   private memory: Map<string, string> = new Map();
+  private warnedFull = false;
   private prefix = 'dl_';
 
   constructor(storage?: Storage) {
@@ -45,7 +49,7 @@ class SafeStorage implements StorageWrapper {
     const fullKey = this.prefix + key;
     
     try {
-      if (this.storage) {
+      if (this.storage && !this.memory.has(fullKey)) {
         const value = this.storage.getItem(fullKey);
         if (value === null) return defaultValue;
         
@@ -82,7 +86,7 @@ class SafeStorage implements StorageWrapper {
   getString(key: string, defaultValue: string | null = null): string | null {
     const fullKey = this.prefix + key;
     try {
-      const value = this.storage
+      const value = this.storage && !this.memory.has(fullKey)
         ? this.storage.getItem(fullKey)
         : (this.memory.has(fullKey) ? this.memory.get(fullKey)! : null);
       if (value === null || value === undefined) return defaultValue;
@@ -110,15 +114,19 @@ class SafeStorage implements StorageWrapper {
     try {
       if (this.storage) {
         this.storage.setItem(fullKey, stringValue);
+        this.memory.delete(fullKey);
         return true;
       } else {
         this.memory.set(fullKey, stringValue);
         return true;
       }
     } catch (e) {
-      // Quota exceeded or other error
-      console.warn('[Datalyr] Failed to store:', key, e);
-      // Try memory fallback
+      // Quota exceeded or other error. Said once: a full storage refuses every write.
+      if (!this.warnedFull) {
+        this.warnedFull = true;
+        console.warn('[Datalyr] Failed to store:', key, e);
+      }
+      // Kept in memory for this page
       this.memory.set(fullKey, stringValue);
       return false;
     }
@@ -128,13 +136,9 @@ class SafeStorage implements StorageWrapper {
     const fullKey = this.prefix + key;
     
     try {
-      if (this.storage) {
-        this.storage.removeItem(fullKey);
-        return true;
-      } else {
-        this.memory.delete(fullKey);
-        return true;
-      }
+      this.memory.delete(fullKey);
+      if (this.storage) this.storage.removeItem(fullKey);
+      return true;
     } catch {
       return false;
     }
@@ -325,7 +329,12 @@ class CookieStorage {
     // itself (the __dl_visitor_id host-only fallback). That caused real _fbp/_fbc to be
     // ignored and re-synthesized, and the CC bridge cookie read to silently fail.
     // Browsers list the most specific (longer path / host) cookie first, so first wins.
-    const cookieString = typeof document !== 'undefined' ? document.cookie : '';
+    let cookieString = '';
+    try {
+      cookieString = typeof document !== 'undefined' ? document.cookie : '';
+    } catch {
+      return null; // a sandboxed iframe throws on document.cookie
+    }
     if (!cookieString) return null;
     for (const pair of cookieString.split(';')) {
       const trimmed = pair.trim();
@@ -440,13 +449,20 @@ class CookieStorage {
 // in-memory storage; real storage is wired when the module re-evaluates in the
 // browser. (Without this, any static `import` of the SDK in a Next.js client
 // component crashes server rendering.)
-const browserLocalStorage =
-  typeof window !== 'undefined' ? window.localStorage : undefined;
-const browserSessionStorage =
-  typeof window !== 'undefined' ? window.sessionStorage : undefined;
+//
+// Reading `window.localStorage` can itself throw (SecurityError) when the browser
+// blocks storage: cookies switched off, a sandboxed iframe, a strict webview. That
+// must not break the page's bundle, so a throwing read counts as "no storage".
+function browserStorage(name: 'localStorage' | 'sessionStorage'): Storage | undefined {
+  try {
+    return typeof window !== 'undefined' ? window[name] : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-export const storage = new SafeStorage(browserLocalStorage);
-export const sessionStorage = new SafeStorage(browserSessionStorage);
+export const storage = new SafeStorage(browserStorage('localStorage'));
+export const sessionStorage = new SafeStorage(browserStorage('sessionStorage'));
 
 // Export cookie class (will be instantiated with config)
 export { CookieStorage };
