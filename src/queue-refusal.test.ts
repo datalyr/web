@@ -143,6 +143,15 @@ describe('a visitor answers while a batch waits for its next try', () => {
     });
   });
 
+  test('the stored backlog cleared alone also drops the batch on its way', async () => {
+    queue.enqueue(makeEvent());
+    void queue.flush();
+    await settle();
+    queue.clearOffline();
+    await wait();
+    expect(sent).toHaveLength(1);
+  });
+
   test('asked again: the batch waits for the answer, then goes', async () => {
     const event = makeEvent();
     queue.enqueue(event);

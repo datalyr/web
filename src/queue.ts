@@ -1420,6 +1420,7 @@ export class EventQueue {
    * PII-bearing events that were parked before the user opted out).
    */
   clearOffline(): void {
+    this.clears++;
     this.offlineQueue = [];
     storage.remove(this.OFFLINE_QUEUE_KEY);
     storage.remove(this.SENT_KEY);
