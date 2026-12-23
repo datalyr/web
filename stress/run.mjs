@@ -33,7 +33,7 @@ const site = createServer((req, res) => {
 });
 
 const ingest = createServer((req, res) => {
-  const cors = { 'access-control-allow-origin': req.headers.origin ?? '*', 'access-control-allow-headers': '*, content-type, x-batch-size, x-sdk-version', 'access-control-expose-headers': 'retry-after', 'access-control-max-age': '600' };
+  const cors = { 'access-control-allow-origin': req.headers.origin ?? '*', 'access-control-allow-credentials': 'true', 'access-control-allow-headers': '*, content-type, x-batch-size, x-sdk-version', 'access-control-expose-headers': 'retry-after', 'access-control-max-age': '600' };
   if (req.headers['access-control-request-headers']) cors['access-control-allow-headers'] = req.headers['access-control-request-headers'];
   if (req.method === 'OPTIONS') return res.writeHead(204, cors).end();
   const parts = [];
@@ -144,6 +144,17 @@ async function visitor() {
     },
     close: () => send('Target.disposeBrowserContext', { browserContextId }),
   };
+}
+
+// A wrong set-up must not look like a result.
+{
+  const who = await visitor();
+  const tab = await who.tab();
+  await tab.open();
+  await tab.run('burst(1); await datalyr.flush()');
+  for (let i = 0; i < 50 && received.size === 0; i++) await sleep(100);
+  if (received.size === 0) { console.error('No event reached the pretend server.'); browser.kill(); process.exit(1); }
+  await who.close();
 }
 
 const rows = [];
