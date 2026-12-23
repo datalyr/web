@@ -943,7 +943,7 @@ class Datalyr {
         // properties under the event's own. The destination pixels read value,
         // currency and order ids from it, exactly as the server senders do.
         const data = deepMerge({}, sendableProperties(at?.superProperties ?? this.superProperties), sanitizeEventData(properties));
-        void this.container.trackToPixels(eventName, properties, eventId, { landing, data }).catch(() => {
+        void this.container.trackToPixels(eventName, sendableProperties(properties), eventId, { landing, data }).catch(() => {
           this.log("Pixel forwarding failed; event was not retried to the pixel");
         });
       }
