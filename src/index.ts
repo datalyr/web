@@ -1756,7 +1756,6 @@ class Datalyr {
     const allowed = this.gateQueue();
     if (!allowed && !this.heldForAnswer('analytics')) {
       this.discardUnsent();
-      if (this.consent?.analytics === false) this.pendingAttribution = null;
       // mirror optOut() on analytics withdrawal. Previously setConsent tore down the
       // queue + container but left autoIdentify alive — its form/fetch interceptors and
       // /account.json polling kept running and triggerIdentify persisted the captured email
@@ -1800,7 +1799,8 @@ class Datalyr {
    * consent_tools): stop auto-identify and purge identity and attribution at rest.
    */
   private purgeAfterAnalyticsWithdrawal(): void {
-    this.pendingAttribution = null;
+    // Kept while the answer is only not known yet (a store's consent API still loading).
+    if (this.consent?.analytics === false || this.analyticsRefused()) this.pendingAttribution = null;
     this.autoIdentify?.destroy();
     this.autoIdentify = undefined;
     this.autoIdentifyStopped = true;
