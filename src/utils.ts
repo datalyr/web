@@ -483,8 +483,15 @@ const TWO_PART_TLDS = new Set([
   // Latin America
   'com.mx', 'com.ar', 'com.co', 'com.pe', 'com.cl',
   // Europe
-  'co.il', 'co.at', 'co.hu', 'co.pl'
+  'co.il', 'co.at', 'co.hu', 'co.pl',
+  // Hosting platforms: each customer has a name below these, and browsers refuse a cookie
+  // for all of them together.
+  'myshopify.com', 'vercel.app', 'netlify.app', 'pages.dev', 'workers.dev', 'web.app', 'firebaseapp.com',
+  'github.io', 'webflow.io', 'framer.app', 'framer.website', 'herokuapp.com', 'onrender.com', 'fly.dev'
 ]);
+
+// The same second level under any other country domain: .com.tr, .com.ua, .co.ke, .org.ng …
+const COUNTRY_SECOND_LEVEL_RE = /^(co|com|net|org|gov|edu|ac)\.[a-z]{2}$/;
 
 /**
  * Registrable domain (eTLD+1) for a hostname, honoring two-part ccTLDs.
@@ -509,7 +516,7 @@ export function getRegistrableDomain(hostname: string): string {
   if (parts.length < 2) return hostname;
 
   const lastTwo = parts.slice(-2).join('.');
-  if (TWO_PART_TLDS.has(lastTwo) && parts.length >= 3) {
+  if ((TWO_PART_TLDS.has(lastTwo) || COUNTRY_SECOND_LEVEL_RE.test(lastTwo)) && parts.length >= 3) {
     return parts.slice(-3).join('.');
   }
   return parts.slice(-2).join('.');
