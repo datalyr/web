@@ -997,12 +997,16 @@ class Datalyr {
    * after it returns (the stored identity is read first): an event tracked in that
    * moment, or queued on the stub before the script loaded, waits for it. Both
    * consents must allow it now and again when the container starts.
+   * Not waiting: an event init() sends to the pixels itself right after (the
+   * automatic page view, the Checkout Champ purchase), or they would count two.
    */
   private forwardToPixels(eventName: string, properties: EventProperties, eventId: string,
     landing: boolean, superProperties: Record<string, any>): void {
     const waits = !this.container && !this.containerGateReached && this.config.enableContainer !== false
       && this.config.privacyMode !== 'strict' && this.consentAllowsMarketing(false)
-      && this.earlyPixelEvents.length < MAX_EARLY_CALLS;
+      && !(eventName === 'pageview' && this.config.trackPageViews)
+      && !(eventName === 'purchase' && this.config.platform === 'checkoutchamp')
+      && !eventName.startsWith('$') && this.earlyPixelEvents.length < MAX_EARLY_CALLS;
     if (!this.container && !waits) return;
     // What the server copy's event_data starts as (createEventPayload): super
     // properties under the event's own. The destination pixels read value,
@@ -1497,6 +1501,7 @@ class Datalyr {
       }, () => `anon_${generateUUID()}`);
     }
     this.identity.reset();
+    this.earlyPixelEvents = []; // the pixels start with the next user's id
     // The storage key is derived from the visitor id, which just changed. Without a new key
     // the next user's email would be stored under the old one and be unreadable on the next page.
     if (typeof crypto !== 'undefined' && crypto.subtle) {
@@ -1866,6 +1871,7 @@ class Datalyr {
     // prevent them from being initialized on the next page load. NOTE: an
     // already-injected pixel global (fbq/gtag/ttq) keeps running in the page — we
     // can't fully unload a third-party script mid-session; full removal is on reload.
+    if (!this.consentAllowsMarketing(false)) this.earlyPixelEvents = [];
     if (!this.consentAllowsMarketing(false) && this.container) {
       this.container.cleanupAllIframes();
       this.container = undefined;

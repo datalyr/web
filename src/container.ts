@@ -1597,7 +1597,8 @@ export class ContainerManager {
     // forwarded once the pixels are initialized instead of being dropped.
     if (this.initPromise && !this.initialized) {
       await this.initPromise;
-      if (!this.forwardingAllowed()) return [];
+      // The config that just arrived can turn browser_bot_drop on.
+      if (!this.forwardingAllowed() || this.isDroppedBot()) return [];
     }
     const initialized = this.pixels;
     if (!initialized) return [];
