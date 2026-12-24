@@ -54,6 +54,7 @@ describe('experiments and page signals in the SDK', () => {
     for (const key of ['OptanonActiveGroups', 'datalyr']) delete (window as any)[key];
     delete (navigator as any).webdriver;
     document.head.innerHTML = '';
+    document.cookie = 'OptanonAlertBoxClosed=; max-age=0; path=/';
     localStorage.clear();
     jest.restoreAllMocks();
   });
@@ -225,12 +226,13 @@ describe('experiments and page signals in the SDK', () => {
   });
 
   test('page signals: refused before they started, a later yes measures only from then', async () => {
-    create(ON);
-    instance.setConsent({ analytics: false, marketing: true });
-    await instance.ready();
-    await settle();
+    (window as any).OptanonActiveGroups = ',C0001,';
+    document.cookie = 'OptanonAlertBoxClosed=2026-12-01T00:00:00.000Z; path=/'; // refused on an earlier visit
+    await start({ ...ON, consent_tools: true });
     expect(instance.signals).toBeNull();
-    instance.setConsent({ analytics: true, marketing: true });
+    (window as any).OptanonActiveGroups = ',C0001,C0002,C0004,';
+    window.dispatchEvent(new Event('OneTrustGroupsUpdated'));
+    await settle();
     window.dispatchEvent(new Event('pagehide'));
     expect(summaries()).toEqual([expect.objectContaining({ nav: 'route', lcp: null, fcp: null })]);
   });
