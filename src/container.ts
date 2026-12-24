@@ -227,6 +227,30 @@ function fbqHasPixel(fbq: any, pixelId: string): boolean {
 }
 
 /**
+ * fbevents sends a PageView of its own, to every pixel on window.fbq, when the
+ * address changes without a page load. Where the SDK sends one for each such
+ * change it switches that off (disablePushState) on the fbq it created, and keeps
+ * the ids of its own pixels here. The other pixels on that fbq (the site's own
+ * tag, added later) still get theirs: see sendOtherMetaPageViews.
+ */
+const OWN_SPA_PIXELS = '__dl_spa_pixels';
+
+/** The address changed: the PageView fbevents would have sent to the site's other pixels. */
+export function sendOtherMetaPageViews(): void {
+  try {
+    const fbq = (window as any).fbq;
+    const own = fbq?.[OWN_SPA_PIXELS];
+    if (!Array.isArray(own)) return;
+    const others = new Set<string>();
+    for (const pixel of fbqLoadedPixels(fbq) || []) {
+      const id = String(pixel.id);
+      if (!own.includes(id) && pixel.trackSingleOnly !== true) others.add(id);
+    }
+    others.forEach((id) => asOwnMetaCall(() => fbq('trackSingle', id, 'PageView')));
+  } catch { /* never in the page's way */ }
+}
+
+/**
  * Runtime signal (fallback when the page config is unavailable): the app has
  * already queued or performed its init of this pixel on window.fbq, which it
  * tags with agent "shopify_web_pixel", or has set its sandbox context for it.
@@ -503,6 +527,7 @@ export class ContainerManager {
   private deferredScriptTriggers = new Set<string>();
   private onSendLog?: (destination: string, kind: SendLogKind, n?: number) => void;
   private droppedBot?: () => boolean;
+  private tracksSpa?: () => boolean;
 
   constructor(options: {
     workspaceId: string;
@@ -520,6 +545,8 @@ export class ContainerManager {
     onSendLog?: (destination: string, kind: SendLogKind, n?: number) => void;
     /** browser_bot_drop: this visitor is an automated browser whose events are dropped. */
     droppedBot?: () => boolean;
+    /** The SDK sends a page view for every address change without a page load. */
+    tracksSpa?: () => boolean;
   }) {
     this.workspaceId = options.workspaceId;
     // Container scripts use the same endpoint as tracking (ingest)
@@ -531,6 +558,7 @@ export class ContainerManager {
     this.destinationGate = options.destinationGate;
     this.onSendLog = options.onSendLog;
     this.droppedBot = options.droppedBot;
+    this.tracksSpa = options.tracksSpa;
     this.platform = options.platform;
     this.destinationPixels = new DestinationPixelsLoader(options.sdkVersion || 'latest');
 
@@ -1297,6 +1325,7 @@ export class ContainerManager {
       // A pixel someone else (theme code, a tag manager) already initialized is
       // theirs as much as ours: leave its broadcast behaviour alone.
       const initializedByOthers = fbqHasPixel((window as any).fbq, pixelId);
+      const createsFbq = !(window as any).fbq;
       // Load Meta Pixel script
       (function(f: any, b: any, e: any, v: any, n?: any, t?: any, s?: any) {
         if (f.fbq) return;
@@ -1314,6 +1343,16 @@ export class ContainerManager {
         s = b.getElementsByTagName(e)[0];
         s.parentNode.insertBefore(t, s);
       })(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
+
+      if (this.tracksSpa?.()) {
+        const fbq = (window as any).fbq;
+        // Read by fbevents at the pixel's first event. An fbq the page made is left alone.
+        if (createsFbq) {
+          fbq.disablePushState = true;
+          fbq[OWN_SPA_PIXELS] = [];
+        }
+        if (Array.isArray(fbq[OWN_SPA_PIXELS])) fbq[OWN_SPA_PIXELS].push(pixelId);
+      }
 
       // Turn off Meta's automatic event detection (button clicks, page
       // metadata) for this pixel. Those browser events carry no eventID, so
