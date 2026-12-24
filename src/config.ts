@@ -73,7 +73,8 @@ export interface SdkRemoteConfig {
   // page_signals: one summary of speed and behaviour per page view (page-signals.ts).
   // `true` = every session; `{ sampleRate }` = that share of sessions (0 to 1).
   page_signals?: boolean | { sampleRate?: number };
-  // experiment_tracking: send $experiment_viewed for the first version seen (experiments.ts).
+  // experiment_tracking: send $experiment_viewed for the first version a page names
+  // (experiments.ts). Off when the config has other switches but not this one, or `false`.
   experiment_tracking?: boolean;
   // Remote only, never folded into DatalyrConfig, so init() cannot turn it
   // on: keep a DATALYR-signed Klaviyo link token for the session. Off by default.

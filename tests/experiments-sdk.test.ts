@@ -1,6 +1,6 @@
 /**
- * experiment_tracking and page_signals in the SDK: both off unless the dashboard config says
- * so; $experiment_viewed once per visitor per experiment, the first version only; consent as
+ * experiment_tracking and page_signals in the SDK. Page signals: only when the config says so.
+ * Versions: only when the page names one, and the config does not say off. $experiment_viewed once per visitor per experiment, the first version only; consent as
  * for page views.
  */
 export {}; // module scope
@@ -78,7 +78,7 @@ describe('experiments and page signals in the SDK', () => {
     .map((e) => ({ experiment: e.event_data.experiment, variant: e.event_data.variant, source: e.event_data.experiment_source }));
   const summaries = (): any[] => beacon.mock.calls.filter((c) => String(c[0]).includes('mode=signals')).map((c) => JSON.parse(c[1]));
 
-  test.each([['absent', undefined], ['false', { experiment_tracking: false, page_signals: false }], ['not exactly on', { experiment_tracking: 'yes', page_signals: 'yes' }]])(
+  test.each([['off, another one on', { browser_send_log: true }], ['off, consent_tools on', { consent_tools: true }], ['false', { experiment_tracking: false, page_signals: false }], ['not exactly on', { experiment_tracking: 'yes', page_signals: 'yes' }]])(
     'switches %s: nothing is sent or stored', async (_label, remote) => {
       history.replaceState(null, '', '/?dl_exp=hero.b');
       create(remote as any);
@@ -92,6 +92,20 @@ describe('experiments and page signals in the SDK', () => {
       expect(storage.get(EXPERIMENTS_KEY, null)).toBeNull();
       expect(events.filter((e) => e.event_name === 'pageview')).toHaveLength(1);
     });
+
+  test.each([['no config', undefined, {}], ['a config without switches', { autoIdentify: false }, {}], ['no container', undefined, { enableContainer: false }]])(
+    'switches not known (%s): the version the page names is sent, page signals are not', async (_label, remote, options) => {
+      history.replaceState(null, '', '/?dl_exp=hero.b');
+      await start(remote as any, options);
+      expect(events.map((e) => e.event_name)).toEqual(['pageview', '$experiment_viewed']);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(summaries()).toEqual([]);
+    });
+
+  test('a page that names no version sends only its page view', async () => {
+    await start();
+    expect(events.map((e) => e.event_name)).toEqual(['pageview']);
+  });
 
   test('link, tag and call, after the first page view, each experiment once', async () => {
     history.replaceState(null, '', '/?dl_exp=hero.b');

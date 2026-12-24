@@ -1,5 +1,5 @@
 /**
- * Experiment versions (remote config key `experiment_tracking`): which version of a page a
+ * Experiment versions (switched off by the remote config, `experiment_tracking`): which version of a page a
  * visitor saw FIRST. The page names it in one of three ways, whatever tool runs the test:
  *   - `?dl_exp=<experiment>.<variant>` on the link;
  *   - `<meta name="datalyr-experiment" content="<experiment>.<variant>">`;

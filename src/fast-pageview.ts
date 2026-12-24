@@ -92,7 +92,7 @@ export function extraLinkSignalsRemembered(workspaceId: string, now: number = Da
  * Other remote keys (app_click_signals, klaviyoSessionToken, ...) come from elsewhere and prove nothing.
  */
 const SAME_READ_SWITCHES = [
-  'fast_first_pageview', 'extra_link_signals', 'browser_bot_drop', 'meta_pixel_watch',
+  'consent_tools', 'fast_first_pageview', 'extra_link_signals', 'browser_bot_drop', 'meta_pixel_watch',
   'browser_send_log', 'first_party_modules', 'google_tag_gateway', 'page_signals', 'experiment_tracking',
 ] as const;
 
@@ -102,10 +102,15 @@ const SAME_READ_SWITCHES = [
  * same read is there; with none of them, the read may simply not have happened yet.
  */
 export function consentToolsAnswer(remote: SdkRemoteConfig | null | undefined): boolean | null {
+  return switchAnswer(remote, 'consent_tools');
+}
+
+/** The same for any switch of that read. */
+export function switchAnswer(remote: SdkRemoteConfig | null | undefined, key: 'consent_tools' | 'experiment_tracking'): boolean | null {
   if (!remote || typeof remote !== 'object') return null;
-  const answer = remote.consent_tools;
+  const answer = remote[key];
   if (answer !== undefined && answer !== null) return answer === true;
-  return SAME_READ_SWITCHES.some((key) => remote[key] === true) ? false : null;
+  return SAME_READ_SWITCHES.some((other) => remote[other] === true) ? false : null;
 }
 
 /** The consent_tools "on" this browser last saw for the workspace (7 days), or null. */

@@ -25,7 +25,7 @@ import {
   replayEarlyCall,
   type EarlyCall,
 } from './early-queue';
-import { browserBotDropRemembered, metaPixelWatchRemembered, rememberedConsentTools, consentToolsAnswer, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
+import { browserBotDropRemembered, metaPixelWatchRemembered, rememberedConsentTools, consentToolsAnswer, switchAnswer, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
 import { isAutomatedBrowser } from './browser-bots';
 import { MetaPixelWatch } from './meta-watch';
 import { SendLog } from './send-log';
@@ -909,10 +909,7 @@ class Datalyr {
     });
     this.containerReady = this.container.init().catch(error => {
       this.log('Container initialization failed:', error);
-    }).then(() => {
-      this.confirmConsentTools(); // no config arrived: the remembered switch decides
-      setTimeout(() => this.startExperiments(), 0); // after the first page view
-    });
+    }).then(() => this.confirmConsentTools()); // no config arrived: the remembered switch decides
     return this.containerReady;
   }
 
@@ -2360,13 +2357,22 @@ class Datalyr {
   private sawExperiment(view: ExperimentView | null): void {
     if (!view) this.log('Experiment ignored: the name or the version is not valid');
     else if (this.experimentsOn) this.viewExperiment(...view);
-    else if (this.experimentsOn === null && this.pendingExperiments.length < MAX_EARLY_CALLS) this.pendingExperiments.push(view);
+    else if (this.experimentsOn === null && this.pendingExperiments.length < MAX_EARLY_CALLS) {
+      this.pendingExperiments.push(view);
+      this.startExperiments();
+    }
   }
 
-  /** This page's config has answered: send the versions seen so far, or forget them. */
+  /**
+   * After the first page view, when the config has answered or none will come: send the
+   * versions seen so far, or forget them. Only a config that says "off" is off. An answer
+   * without any switch (the server had not read them yet) is not: the page named the version,
+   * and a visitor left out here would be missing from the test's results.
+   */
   private startExperiments(): void {
-    if (!this.initialized) return;
-    this.experimentsOn = this.container?.getRemoteConfig()?.experiment_tracking === true;
+    if (this.experimentsOn !== null || !this.initialized || !this.initialPageViewReady) return;
+    if (!this.shouldTrack() && !this.heldForAnswer('analytics')) return; // a later grant may still allow it
+    this.experimentsOn = switchAnswer(this.container?.getRemoteConfig(), 'experiment_tracking') !== false;
     const seen = this.pendingExperiments;
     this.pendingExperiments = [];
     if (!this.experimentsOn) return;
@@ -3736,6 +3742,11 @@ class Datalyr {
 
   /** Release the automatic landing pageview once, after init and consent. */
   private trackInitialPageViewOnce(): void {
+    this.sendInitialPageView();
+    this.startExperiments();
+  }
+
+  private sendInitialPageView(): void {
     if (!this.initialPageViewReady || this.initialPageViewSent) return;
     if (!this.config.trackPageViews || !this.initialized) return;
     if (!this.shouldTrack()) {
