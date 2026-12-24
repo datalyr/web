@@ -18,12 +18,14 @@
  */
 import { generateUUID, redactPath } from './utils';
 
-// The click rules of the heatmap capture (replay/heat.ts), which is not part of dl.js.
+// The click times and distances of the heatmap capture (replay/heat.ts), which is not part of dl.js.
 export const SIGNAL_RAGE_CLICKS = 3;
 export const SIGNAL_RAGE_WINDOW_MS = 1000;
 export const SIGNAL_RAGE_RADIUS_PX = 30;
 export const SIGNAL_DEAD_WAIT_MS = 2500;
 export const SIGNAL_DEAD_REACT_MS = 100;
+
+const ANSWERED_BY_BROWSER = 'a, input, select, textarea, label, video, audio, [contenteditable]';
 
 export const SIGNALS_SAMPLE_SALT = 'signals:';
 const MAX_SENDS = 10;
@@ -247,7 +249,8 @@ export class PageSignals {
       return;
     }
     const target = event.target as Element | null;
-    if (!target?.closest || target.closest('a, input') || typeof MutationObserver === 'undefined') return;
+    // Not counted: what the browser itself answers without a change to the page, and a component whose inside is not watched.
+    if (!target?.closest || target.closest(ANSWERED_BY_BROWSER) || target.shadowRoot || typeof MutationObserver === 'undefined') return;
     // Dead: nothing on the page changed, scrolled or was selected. The page is watched only while a click waits.
     // Clicks wait equally long, so the first one waiting is the one whose time is up.
     this.pending.push({ at, timer: setTimeout(() => {

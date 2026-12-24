@@ -269,6 +269,19 @@ test('rage and dead clicks', async () => {
   expect(sent()[0]).toMatchObject({ rage: 2, dead: 2 });
 });
 
+test('not dead: a form field, a label, a player, editable text, and a component with an inside of its own', () => {
+  start();
+  const box = document.querySelector('#box')!;
+  box.innerHTML = '<select></select><textarea></textarea><label><b>x</b></label><video></video><p contenteditable>x</p><i></i>';
+  box.querySelector('i')!.attachShadow({ mode: 'open' }).innerHTML = '<button>x</button>';
+  ['select', 'textarea', 'label b', 'video', 'p', 'i'].forEach((part, i) => {
+    click(`#box ${part}`, i * 100, 0);
+    pass(SIGNAL_DEAD_WAIT_MS + 1);
+  });
+  show('hidden');
+  expect(sent()[0]).toMatchObject({ dead: 0 });
+});
+
 test('the page is watched for changes only while a click waits', () => {
   const observe = jest.spyOn(MutationObserver.prototype, 'observe');
   const disconnect = jest.spyOn(MutationObserver.prototype, 'disconnect');

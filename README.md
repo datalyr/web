@@ -103,7 +103,7 @@ The experiment has up to 64 and the version up to 32 letters, digits, `-` and `_
 
 ### Page signals
 
-When `page_signals` is turned on for your workspace, the SDK sends one small summary per page view when the visitor leaves or hides the page: loading speed (LCP, INP, CLS, first content), visible time, deepest scroll, and the number of rage clicks, dead clicks and script errors. It is not an event. It follows the same consent as page views, and nothing a visitor types or reads is in it. A figure the browser cannot measure is left empty.
+When `page_signals` is turned on for your workspace, the SDK sends one small summary per page view when the visitor leaves or hides the page: loading speed (LCP, INP, CLS, first content), visible time, deepest scroll, and the number of rage clicks, dead clicks and script errors. It is not an event. It follows the same consent as page views, and nothing a visitor types or reads is in it. A figure the browser cannot measure is left empty. A site with a Content Security Policy has to allow `https://replay.datalyr.com` in `connect-src`.
 
 ## Check it works
 
