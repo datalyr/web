@@ -244,8 +244,8 @@ class Datalyr {
   private shownExperiments: ExperimentView[] = [];
   // Versions seen before that answer. Memory only.
   private pendingExperiments: ExperimentView[] = [];
-  // identify() was called for this visitor, also when consent holds or drops the call.
-  private identifyCalled = false;
+  // This page had a named visitor: also when consent holds or drops the call, or a refusal erased the id.
+  private hadUser = false;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured
@@ -1232,7 +1232,7 @@ class Datalyr {
       console.warn('[Datalyr] identify() called without userId');
       return;
     }
-    if (!this.callAt?.ids) this.identifyCalled = true;
+    if (!this.callAt?.ids) this.hadUser = true;
     if (!this.allowCall('identifyAs', [userId, traits, kind])) return;
     const identifiedAt = this.callAt ? new Date(this.callAt.time).toISOString() : null;
     const before = this.callAt?.ids;
@@ -1498,6 +1498,7 @@ class Datalyr {
       return;
     }
     // Gate before mutating persisted identity (identity.alias writes dl_user_id).
+    if (!this.callAt?.ids) this.hadUser = true;
     if (!this.allowCall('alias', [userId, previousId])) return;
     const at = this.callAt;
     if (previousId && previousId !== (at?.ids?.anonymous_id ?? this.identity.getAnonymousId())) {
@@ -1531,8 +1532,9 @@ class Datalyr {
       }, () => `anon_${generateUUID()}`);
     }
     // A site may call reset() on every load of a visitor who is not logged in: still the same person.
-    if (this.identifyCalled || this.identity.getUserId() || this.identity.hasUnloadedUser()) this.pendingExperiments = [];
-    this.identifyCalled = false;
+    this.noteUser();
+    if (this.hadUser) this.pendingExperiments = [];
+    this.hadUser = false;
     this.identity.reset();
     this.earlyPixelEvents = []; // the pixels start with the next user's id
     // The storage key is derived from the visitor id, which just changed. Without a new key
@@ -3053,8 +3055,13 @@ class Datalyr {
     if (landing) this.maybeTrackShopifyProductView();
   }
 
+  private noteUser(): void {
+    if (this.identity.getUserId() || this.identity.hasUnloadedUser()) this.hadUser = true;
+  }
+
   /** A refusal: nothing queued, parked or waiting is ever sent. */
   private discardUnsent(): void {
+    this.noteUser(); // the refusal erases the id next
     this.queue.clear();
     this.queue.clearOffline();
     // A later yes on this page still gets its own page view, as before.
@@ -4148,7 +4155,7 @@ class Datalyr {
     this.experimentsAgain = false;
     this.shownExperiments = [];
     this.pendingExperiments = [];
-    this.identifyCalled = false;
+    this.hadUser = false;
     this.session?.onSessionChange(null);
     if (this.inAppHandoffTimer) {
       clearInterval(this.inAppHandoffTimer);

@@ -159,20 +159,40 @@ describe('experiments and page signals in the SDK', () => {
     expect(views()).toEqual([]);
   });
 
-  test.each([['identify() waits for consent', false], ['the stored user is not read yet', true]])('a logout while %s: the version is dropped', async (_label, stored) => {
+  test.each([
+    ['identify() waits for consent', () => instance.identify('user_a')],
+    ['alias() waits for consent', () => instance.alias('user_a')],
+    ['the stored user is not read yet', () => { instance.identity.hasUnloadedUser = () => true; }],
+  ])('a logout while %s: the version is dropped', async (_label, known) => {
     let allowed = false;
     (window as any).Shopify = { customerPrivacy: {
       analyticsProcessingAllowed: () => allowed, marketingAllowed: () => allowed, currentVisitorConsent: () => ({ analytics: allowed ? 'yes' : '' }),
     } };
     create(ON);
-    if (stored) instance.identity.hasUnloadedUser = () => true; // an email id that is not decrypted yet
-    else instance.identify('user_a');
+    known();
     instance.experiment('price', 'a');
     expect(instance.identity.getUserId()).toBeFalsy();
     instance.reset();
     expect(instance.pendingExperiments).toEqual([]);
     allowed = true;
     document.dispatchEvent(new Event('visitorConsentCollected'));
+    await instance.ready();
+    await settle();
+    expect(views()).toEqual([]);
+  });
+
+  test.each([
+    ['setConsent()', () => instance.setConsent({ analytics: false, marketing: false }), () => instance.setConsent({ analytics: true, marketing: true })],
+    ['optOut()', () => instance.optOut(), () => instance.optIn()],
+  ])('a known visitor refuses with %s and logs out: a yes of the next one does not send the version', async (_label, refuse, accept) => {
+    create(ON);
+    instance.identify('user_a');
+    instance.experiment('price', 'a');
+    refuse();
+    expect(instance.identity.getUserId()).toBeFalsy();
+    instance.reset();
+    expect(instance.pendingExperiments).toEqual([]);
+    accept();
     await instance.ready();
     await settle();
     expect(views()).toEqual([]);
