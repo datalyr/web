@@ -45,6 +45,7 @@ interface View {
   id: string;
   path: string;
   start: number; // performance.now() clock
+  at: number; // the same moment, epoch ms: one value for every send of this view
   load: boolean;
   lcp: number | null;
   fcp: number | null;
@@ -93,7 +94,8 @@ export class PageSignals {
 
       this.on(document, 'click', (e) => this.click(e as MouseEvent));
       this.on(window, 'scroll', () => { this.reacted(true); this.measureSoon(MEASURE_MS); });
-      this.on(document, 'selectionchange', () => this.reacted(true));
+      // Text was selected. A plain click moves the caret, which is the same event and no answer.
+      this.on(document, 'selectionchange', () => { if (document.getSelection()?.isCollapsed === false) this.reacted(true); });
       const failed = (): void => { this.view.err++; };
       this.on(window, 'error', failed, false); // not capture: a missing image is not a script error
       this.on(window, 'unhandledrejection', failed);
@@ -142,7 +144,7 @@ export class PageSignals {
     const start = load ? this.activation : now();
     const hidden = document.visibilityState === 'hidden';
     this.view = {
-      id: generateUUID(), path: this.path(), start, load, lcp: null, fcp: null,
+      id: generateUUID(), path: this.path(), start, at: Math.round(Date.now() - now() + start), load, lcp: null, fcp: null,
       cls: this.types.includes('layout-shift') ? 0 : null, shift: { sum: 0, first: 0, last: 0 },
       taps: [], tapsBefore: load ? 0 : tapCount(),
       visible: 0, since: hidden ? null : this.hiddenAt === Infinity ? start : now(),
@@ -280,7 +282,7 @@ export class PageSignals {
     const tap = view.taps[Math.min(view.taps.length - 1, Math.floor((tapCount() - view.tapsBefore) / 50))];
     const body = JSON.stringify({
       w: ctx.workspaceId, v: ctx.visitorId, s: ctx.sessionId, p: view.id, n: ++view.n, sv: ctx.sdkVersion,
-      t: Math.round(Date.now() - now() + view.start), path: view.path, nav: view.load ? 'load' : 'route',
+      t: view.at, path: view.path, nav: view.load ? 'load' : 'route',
       lcp: whole(view.lcp), fcp: whole(view.fcp), inp: tap ? whole(tap[1]) : null,
       cls: view.cls === null ? null : Math.round(view.cls * 1e4) / 1e4,
       vis: Math.round(view.visible),

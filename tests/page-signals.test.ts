@@ -153,6 +153,7 @@ test('a visitor who comes back sends the same page view again, with the totals',
   const [first, second] = sent();
   expect(second.p).toBe(first.p);
   expect([first.n, second.n]).toEqual([1, 2]);
+  expect(second.t).toBe(first.t);
   expect([first.vis, second.vis]).toEqual([2000, 5000]);
   for (let i = 0; i < 30; i++) { show('visible'); show('hidden'); }
   expect(sent()).toHaveLength(10);
@@ -195,13 +196,20 @@ test('rage and dead clicks', async () => {
   pass(50);
   window.dispatchEvent(new Event('scroll')); // it scrolled
   pass(SIGNAL_DEAD_WAIT_MS + 1);
+  click('#box', 550, 50);
+  document.dispatchEvent(new Event('selectionchange')); // the caret moved: no answer
+  pass(SIGNAL_DEAD_WAIT_MS + 1);
+  click('#box', 650, 50);
+  getSelection()!.selectAllChildren(document.querySelector('#box')!);
+  document.dispatchEvent(new Event('selectionchange')); // text was selected
+  pass(SIGNAL_DEAD_WAIT_MS + 1);
   click('#link', 700, 700);
   click('#field', 900, 900);
   pass(SIGNAL_DEAD_WAIT_MS + 1);
   click('#box', 100, 600);
   show('hidden'); // left before we could know
   pass(SIGNAL_DEAD_WAIT_MS + 1);
-  expect(sent()[0]).toMatchObject({ rage: 2, dead: 1 });
+  expect(sent()[0]).toMatchObject({ rage: 2, dead: 2 });
 });
 
 test('the page is watched for changes only while a click waits', () => {
