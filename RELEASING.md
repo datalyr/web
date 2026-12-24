@@ -7,7 +7,11 @@ Releases are published from GitHub Actions, so every npm version has a matching
    `package-lock.json`) and adds a `## <version>` section to `CHANGELOG.md`.
 2. Wait for CI to pass on that commit of `main`.
 3. Actions > **Publish** > Run workflow, branch `main`, and type the same version.
-4. Approve the `npm-publish` step.
+4. The packed version now waits. Take `package.tgz` from the run's artifact `package`,
+   upload the two files it loads by version, `dist/datalyr.pixels.min.js` as
+   `dl.pixels.<version>.js` and `dist/datalyr.replay.min.js` as `dl.replay.<version>.js`,
+   to the CDN, and try the package on a real site.
+5. Approve the `npm-publish` step, within 30 days.
 
 The workflow refuses, before publishing anything, when:
 
@@ -20,7 +24,10 @@ The workflow refuses, before publishing anything, when:
 - the `npm-publish` environment has no required reviewers, or is not limited to
   chosen branches.
 
-It then tests, builds and packs once, and publishes exactly that file.
+It then tests, builds and packs once. After the approval it refuses when one of the two
+files from step 4 is missing from the CDN or differs from the package; otherwise it
+publishes exactly the file it packed. Wait for `npm install @datalyr/web@<version>` to
+work before announcing a version: npm lists it a few minutes earlier.
 
 ## Setup, once, by someone with admin rights
 
@@ -38,7 +45,8 @@ In this order: the environment is what makes a publish need an approval.
 
 ## If something fails
 
-- Before "Publish the tarball that was tested": nothing was published. Fix it and run again.
+- Before "Publish it": nothing was published. Fix it and run again; for a missing CDN
+  file, re-run only the failed `publish` job and approve it.
 - After it: npm has the version, and refuses it a second time. Re-run only the failed
   `release` job. Or by hand: `gh release create v<version> --target <sha> --notes-file <notes>`.
 
