@@ -10,7 +10,7 @@ import { DEFAULT_CRITICAL_EVENTS, EventQueue } from './queue';
 import { addHeldCall, copyArgument, fixHeldIds, type CallMoment, type HeldCall, type HeldMethod } from './held-calls';
 import { FingerprintCollector } from './fingerprint';
 import { storage, CookieStorage } from './storage';
-import { ContainerManager } from './container';
+import { ContainerManager, sendOtherMetaPageViews } from './container';
 import { claimLandingPageView } from './destination-pixels';
 import { dataEncryption } from './encryption';
 import { AutoIdentifyManager } from './auto-identify';
@@ -850,6 +850,7 @@ class Datalyr {
       onSendLog: (destination, kind, n) => this.sendLog?.count(destination, kind, n),
       // browser_bot_drop: pixels load but send no page view or event for a dropped bot.
       droppedBot: () => this.botDrop && isAutomatedBrowser(),
+      tracksSpa: () => !!this.config.trackSPA,
       // consent_tools: each destination's rule (consent_rules) against the effective consent. Off = always met.
       // A supported banner on the page that has not answered yet: marketing is
       // not met until it answers (bounded by the poll cap). Includes custom scripts.
@@ -3775,6 +3776,7 @@ class Datalyr {
     this.lastSpaPath = path;
     this.attribution.clearCache();
     this.page();
+    sendOtherMetaPageViews();
     // A router navigation replaces the URL and drops the in-app handoff token.
     this.inAppHandoffWrite?.();
     this.replay?.event('url', { href: window.location.href });
