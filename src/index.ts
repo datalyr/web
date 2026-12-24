@@ -34,7 +34,9 @@ import { consentRuleMet, effectivePurpose, parseConsentRules, watchConsentTools,
 import { shopifyCartId } from './shopify-cart';
 import { appClickSignalsEnabled, collectClickSignals, fetchIpV4Token, ipEchoUrl, IP_ECHO_TIMEOUT_MS } from './click-signals';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
-import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replayTrackPayload } from './replay-loader';
+import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replaySampleHit, replayTrackPayload } from './replay-loader';
+import { PageSignals, SIGNALS_SAMPLE_SALT } from './page-signals';
+import { EXPERIMENTS_KEY, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
 import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, isHandoffSourceApp } from './in-app-handoff';
 import {
   generateUUID,
@@ -226,6 +228,14 @@ class Datalyr {
   private metaWatch: MetaPixelWatch | null = null;
   // browser_send_log (remote switch): per-destination counts for this page (send-log.ts).
   private sendLog: SendLog | null = null;
+  // page_signals (remote switch): share of sessions measured, 0 = off (page-signals.ts).
+  private signalsRate = 0;
+  private signals: PageSignals | null = null;
+  private routed = false; // the address changed since the page loaded (handleSpaNavigation)
+  // experiment_tracking (remote switch): null until this page's config has answered (experiments.ts).
+  private experimentsOn: boolean | null = null;
+  // Versions seen before that answer. Memory only.
+  private pendingExperiments: ExperimentView[] = [];
 
   constructor() {
     // Opt-out check moved to init() after cookies configured
@@ -394,6 +404,8 @@ class Datalyr {
       },
     });
     this.queue = new EventQueue(this.config);
+    // Read now: a router or another script may take the parameter out of the address.
+    this.pendingExperiments = pageExperimentViews();
     this.fingerprint = new FingerprintCollector({
       privacyMode: this.config.privacyMode,
       enableFingerprinting: this.config.enableFingerprinting
@@ -867,6 +879,8 @@ class Datalyr {
         this.botDrop = remote?.browser_bot_drop === true;
         this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
         this.setBrowserSendLog(remote?.browser_send_log === true);
+        const signals = remote?.page_signals;
+        this.signalsRate = signals === true ? 1 : Number((signals && signals.sampleRate) || 0) || 0;
         // first_party_modules / google_tag_gateway: decided before any module or gtag.js loads.
         setFirstPartySwitches(remote);
         // Switch on now but not at the landing capture: add the landing URL's ids to this visit.
@@ -895,7 +909,10 @@ class Datalyr {
     });
     this.containerReady = this.container.init().catch(error => {
       this.log('Container initialization failed:', error);
-    }).then(() => this.confirmConsentTools()); // no config arrived: the remembered switch decides
+    }).then(() => {
+      this.confirmConsentTools(); // no config arrived: the remembered switch decides
+      setTimeout(() => this.startExperiments(), 0); // after the first page view
+    });
     return this.containerReady;
   }
 
@@ -2328,6 +2345,73 @@ class Datalyr {
   }
 
   /**
+   * Record which version of an experiment this visitor sees, for a page that chooses the
+   * version itself or with another testing tool. The first version counts: later calls for the
+   * same experiment are ignored. Names: letters, digits, `-` and `_`.
+   */
+  experiment(experiment: string, variant: string): void {
+    if (!this.initialized) {
+      console.warn('[Datalyr] SDK not initialized. Call init() first.');
+      return;
+    }
+    this.sawExperiment(experimentView(`${experiment}.${variant}`, 'call'));
+  }
+
+  private sawExperiment(view: ExperimentView | null): void {
+    if (!view) this.log('Experiment ignored: the name or the version is not valid');
+    else if (this.experimentsOn) this.viewExperiment(...view);
+    else if (this.experimentsOn === null && this.pendingExperiments.length < MAX_EARLY_CALLS) this.pendingExperiments.push(view);
+  }
+
+  /** This page's config has answered: send the versions seen so far, or forget them. */
+  private startExperiments(): void {
+    if (!this.initialized) return;
+    this.experimentsOn = this.container?.getRemoteConfig()?.experiment_tracking === true;
+    const seen = this.pendingExperiments;
+    this.pendingExperiments = [];
+    if (!this.experimentsOn) return;
+    seen.forEach((view) => this.sawExperiment(view));
+    this.readPageExperiments();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => this.readPageExperiments(), { once: true });
+  }
+
+  private readPageExperiments(): void {
+    if (this.initialized && this.experimentsOn) pageExperimentViews().forEach((view) => this.sawExperiment(view));
+  }
+
+  /** `$experiment_viewed`, once per visitor per experiment. Follows consent like any event. */
+  private viewExperiment(experiment: string, variant: string, source: ExperimentSource): void {
+    if (!this.allowCall('viewExperiment', [experiment, variant, source])) return;
+    if (this.botDrop && isAutomatedBrowser()) return;
+    const visitor = this.callAt?.ids?.anonymous_id ?? this.identity.getAnonymousId();
+    if (isFirstVersion(visitor, experiment, variant)) this.track('$experiment_viewed', { experiment, variant, experiment_source: source });
+  }
+
+  /**
+   * Page signals follow the same consent as page views. Off: the dashboard switch, a session
+   * outside the sample, strict mode, an automated browser. Runs from the sites of syncReplay.
+   */
+  private syncSignals(): void {
+    const allowed = (): boolean => this.initialized && this.signalsRate > 0 && this.config.privacyMode !== 'strict' && this.shouldTrack();
+    if (!allowed()) {
+      this.signals?.stop();
+      this.signals = null;
+      return;
+    }
+    if (this.signals || isAutomatedBrowser() || !replaySampleHit(this.session.getSessionId(), this.signalsRate, SIGNALS_SAMPLE_SALT)) return;
+    this.signals = new PageSignals({
+      workspaceId: this.config.workspaceId,
+      sdkVersion: SDK_VERSION,
+      endpoint: REPLAY_ENDPOINT,
+      visitorId: this.identity.getAnonymousId(),
+      sessionId: this.session.getSessionId(),
+      routed: this.routed,
+      allowed,
+    });
+    this.signals.start();
+  }
+
+  /**
    * Bring session replay in line with the current state, from the same sites as
    * syncInAppHandoff (plus the remote-config hook and session changes). Enabled ONLY by
    * the dashboard value delivered with /container-scripts; `replay: false` at init keeps
@@ -2337,6 +2421,7 @@ class Datalyr {
    */
   private syncReplay(remoteOverride?: SdkRemoteConfig): void {
     if (!this.config || !this.session) return;
+    this.syncSignals();
     const remoteConfig = remoteOverride ?? this.container?.getRemoteConfig();
     const remote = remoteConfig?.replay;
     let mode: ReturnType<typeof replayMode> = null;
@@ -2893,6 +2978,7 @@ class Datalyr {
     this.heldCalls = [];
     this.heldLanding = null;
     this.earlyPixelEvents = [];
+    storage.remove(EXPERIMENTS_KEY); // the unsent ones are sent again after a later yes
   }
 
   /**
@@ -3773,8 +3859,11 @@ class Datalyr {
     const path = window.location.pathname + window.location.search + window.location.hash;
     if (path === this.lastSpaPath) return;
     this.lastSpaPath = path;
+    this.routed = true;
     this.attribution.clearCache();
     this.page();
+    this.signals?.routeChanged();
+    this.readPageExperiments();
     // A router navigation replaces the URL and drops the in-app handoff token.
     this.inAppHandoffWrite?.();
     this.replay?.event('url', { href: window.location.href });
@@ -3957,6 +4046,12 @@ class Datalyr {
       this.replay.stop(true);
       this.replay = null;
     }
+    this.signals?.stop();
+    this.signals = null;
+    this.signalsRate = 0;
+    this.routed = false;
+    this.experimentsOn = null;
+    this.pendingExperiments = [];
     this.session?.onSessionChange(null);
     if (this.inAppHandoffTimer) {
       clearInterval(this.inAppHandoffTimer);

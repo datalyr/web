@@ -93,7 +93,7 @@ export function extraLinkSignalsRemembered(workspaceId: string, now: number = Da
  */
 const SAME_READ_SWITCHES = [
   'fast_first_pageview', 'extra_link_signals', 'browser_bot_drop', 'meta_pixel_watch',
-  'browser_send_log', 'first_party_modules', 'google_tag_gateway',
+  'browser_send_log', 'first_party_modules', 'google_tag_gateway', 'page_signals', 'experiment_tracking',
 ] as const;
 
 /**

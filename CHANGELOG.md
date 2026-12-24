@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Both features are off until their remote switch turns them on. Off = no change.
+
+- A/B test versions (remote config key `experiment_tracking`): the SDK sends `$experiment_viewed` once per visitor per experiment, with the first version seen, named by `?dl_exp=<experiment>.<version>` on the link, a `datalyr-experiment` meta tag, or the new method `datalyr.experiment(experiment, version)`. New `localStorage` key `dl_dl_experiments`. The stub for early calls has the new method too.
+- Page signals (remote config key `page_signals`): one summary per page view, sent when the visitor leaves or hides the page: LCP, INP, CLS, first content shown, visible time, deepest scroll, rage clicks, dead clicks and script errors. Not an event. A figure the browser cannot measure is `null`. Same consent as page views; off in strict privacy mode.
+
 ## 1.12.1
 
 - Events tracked in the moment after `init()`, or queued before the script loaded, now reach the browser pixels too, once and with the event id of the server copy. Before, only DATALYR received them, so ad platforms' browser pixels can show more events. The automatic page view was not affected. (#84)

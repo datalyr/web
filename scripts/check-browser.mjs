@@ -6,7 +6,8 @@
  *   node scripts/check-browser.mjs webkit       (or chromium, firefox)
  *
  * One visit, as on a customer's site: load, first page view, events, the next page, an
- * event sent while leaving, a visitor who refuses, and blocked storage.
+ * event sent while leaving, a visitor who refuses, blocked storage, and the version of an
+ * A/B test with the summary of how the page did.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -16,6 +17,8 @@ import * as playwright from 'playwright';
 const name = process.argv[2] ?? 'chromium';
 const bundle = readFileSync('dist/datalyr.min.js', 'utf8');
 const received = [];
+const signals = [];
+const preflights = [];
 
 const site = createServer((req, res) => {
   if (req.url === '/sdk.js') return res.writeHead(200, { 'content-type': 'text/javascript' }).end(bundle);
@@ -27,10 +30,19 @@ const ingest = createServer((req, res) => {
     'access-control-allow-credentials': 'true',
     'access-control-allow-headers': req.headers['access-control-request-headers'] ?? 'content-type',
   };
+  if (req.method === 'OPTIONS') preflights.push(req.url);
   if (req.method === 'OPTIONS') return res.writeHead(204, cors).end();
   let body = '';
   req.on('data', (part) => { body += part; });
   req.on('end', () => {
+    if (req.url.startsWith('/replay')) {
+      signals.push({ url: req.url, type: req.headers['content-type'], ...JSON.parse(body) });
+      return res.writeHead(204, cors).end();
+    }
+    if (req.url.includes('container-scripts')) {
+      res.writeHead(200, { ...cors, 'content-type': 'application/json' });
+      return res.end('{"scripts":[],"config":{"experiment_tracking":true,"page_signals":true}}');
+    }
     received.push(...(JSON.parse(body).events ?? []));
     res.writeHead(200, { ...cors, 'content-type': 'application/json' }).end('{"success":true}');
   });
@@ -43,15 +55,15 @@ const browser = await playwright[name].launch();
 const errors = [];
 let failed = 0;
 
-async function open(context, path) {
+async function open(context, path, options) {
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(String(error)));
-  await go(page, path);
+  await go(page, path, options);
   return page;
 }
-async function go(page, path) {
+async function go(page, path, options = {}) {
   await page.goto(SITE + path);
-  await page.evaluate(async (options) => { window.datalyr.init(options); await window.datalyr.ready(); }, config);
+  await page.evaluate(async (all) => { window.datalyr.init(all); await window.datalyr.ready(); }, { ...config, ...options });
 }
 const names = () => received.map((event) => event.event_name);
 /** Waits until an event with this name arrived. */
@@ -125,6 +137,43 @@ await check('works where storage is blocked', async (context) => {
     .map((read) => { try { read(); return 'open'; } catch { return 'blocked'; } })), ['blocked', 'blocked', 'blocked']);
   await page.evaluate(() => { window.datalyr.track('blocked'); return window.datalyr.flush(); });
   await arrives('blocked');
+});
+
+await check('the first version of a test, and one summary when the page is left', async (context) => {
+  await context.addInitScript((local) => {
+    // Summaries leave out automated browsers, and go to this machine here.
+    Object.defineProperty(Navigator.prototype, 'webdriver', { configurable: true, get: () => false });
+    const beacon = Navigator.prototype.sendBeacon;
+    Navigator.prototype.sendBeacon = function (url, body) { return beacon.call(this, String(url).replace('https://replay.datalyr.com/', local), body); };
+  }, config.endpoint);
+  const container = { enableContainer: true };
+  const page = await open(context, '/?dl_exp=hero.b', container);
+  await page.evaluate(() => window.datalyr.flush());
+  const seen = await arrives('$experiment_viewed');
+  assert.deepEqual([seen.event_data.experiment, seen.event_data.variant, seen.event_data.experiment_source], ['hero', 'b', 'link']);
+  await page.evaluate(() => { document.body.style.height = '4000px'; });
+  await page.click('h1'); // answers nothing
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => { window.scrollTo(0, 1500); window.dispatchEvent(new ErrorEvent('error', { message: 'x' })); });
+  await page.waitForTimeout(500);
+  await go(page, '/next?dl_exp=hero.a', container);
+  for (let i = 0; i < 100 && signals.length === 0; i++) await page.waitForTimeout(50);
+  assert.equal(signals.length, 1);
+  const [summary] = signals;
+  console.log(`     ${JSON.stringify(summary)}`);
+  assert.equal(summary.url, '/replay?mode=signals');
+  assert.match(summary.type, /^text\/plain/);
+  assert.deepEqual(preflights.filter((url) => url.startsWith('/replay')), []);
+  assert.equal(summary.v, seen.visitor_id);
+  assert.deepEqual([summary.path, summary.nav, summary.n, summary.dead, summary.rage, summary.err], ['/', 'load', 1, 1, 0, 1]);
+  assert.ok(summary.vis >= 3000 && summary.vis < 60000);
+  assert.ok(summary.depth > 0.3 && summary.depth < 0.9);
+  const can = await page.evaluate(() => PerformanceObserver.supportedEntryTypes);
+  for (const [figure, type] of [['lcp', 'largest-contentful-paint'], ['cls', 'layout-shift'], ['inp', 'event']]) {
+    assert.equal(summary[figure] !== null, can.includes(type), `${figure}: measured only where the browser can`);
+  }
+  await page.evaluate(() => window.datalyr.flush());
+  assert.equal(names().filter((n) => n === '$experiment_viewed').length, 1, 'only the first version');
 });
 
 await browser.close();

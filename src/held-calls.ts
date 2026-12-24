@@ -7,7 +7,7 @@
 
 export const MAX_HELD_CALLS = 100;
 
-export type HeldMethod = 'track' | 'page' | 'screen' | 'group' | 'alias' | 'identifyAs';
+export type HeldMethod = 'track' | 'page' | 'screen' | 'group' | 'alias' | 'identifyAs' | 'viewExperiment';
 
 /** Who the calls before a reset() belong to: their events must not join the next user. */
 export interface HeldIds {
