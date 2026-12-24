@@ -151,11 +151,21 @@ describe('experiments and page signals in the SDK', () => {
 
   test('a logout before the config answered: the version is not given to the next visitor', async () => {
     create(ON);
+    instance.identify('user_a');
     instance.experiment('price', 'a');
     instance.reset();
     await instance.ready();
     await settle();
     expect(views()).toEqual([]);
+  });
+
+  test('reset() for a visitor who was not logged in keeps the version', async () => {
+    create(ON);
+    instance.experiment('price', 'a');
+    instance.reset();
+    await instance.ready();
+    await settle();
+    expect(views()).toEqual([{ experiment: 'price', variant: 'a', source: 'call' }]);
   });
 
   test('the same version named on every render is held once while a banner is open', async () => {

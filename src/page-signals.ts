@@ -25,7 +25,7 @@ export const SIGNAL_RAGE_RADIUS_PX = 30;
 export const SIGNAL_DEAD_WAIT_MS = 2500;
 export const SIGNAL_DEAD_REACT_MS = 100;
 
-const LABELLED = 'input, select, textarea, button';
+const LABELLED = 'a, input, select, textarea, button';
 const ANSWERED_BY_BROWSER = 'a, input, select, textarea, video, audio, [contenteditable]';
 
 export const SIGNALS_SAMPLE_SALT = 'signals:';

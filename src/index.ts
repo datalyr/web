@@ -1527,6 +1527,8 @@ class Datalyr {
         provisional: this.identity.getUserIdKind() === 'provisional',
       }, () => `anon_${generateUUID()}`);
     }
+    // A site may call reset() on every load of a visitor who is not logged in: still the same person.
+    if (this.identity.getIdentityFields().user_id) this.pendingExperiments = [];
     this.identity.reset();
     this.earlyPixelEvents = []; // the pixels start with the next user's id
     // The storage key is derived from the visitor id, which just changed. Without a new key
@@ -1567,7 +1569,6 @@ class Datalyr {
     storage.remove('dl_last_touch');
     this.pendingAttribution = null;
     this.shownExperiments = []; // shown to the previous visitor
-    this.pendingExperiments = [];
     this.attribution?.forgetSeenTwclid();
     this.session.createNewSession();
     this.syncReplay();

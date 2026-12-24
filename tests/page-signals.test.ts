@@ -287,8 +287,11 @@ test('a click on a label is one click, not also the one the browser makes on its
   document.querySelector('#box')!.innerHTML = '<label><b>x</b><input type="checkbox"></label>';
   click('#box b'); // jsdom clicks the checkbox as well, as browsers do
   click('#box b');
+  document.querySelector('#box')!.innerHTML = '<label><a>terms</a></label>';
+  pass(SIGNAL_RAGE_WINDOW_MS + 1);
+  for (let i = 0; i < SIGNAL_RAGE_CLICKS; i++) click('#box a', 200, 200); // a link in a label is clicked once
   show('hidden');
-  expect(sent()[0]).toMatchObject({ rage: 0, dead: 0 });
+  expect(sent()[0]).toMatchObject({ rage: 1, dead: 0 });
 });
 
 test('a button that sends a form is not dead while the next page loads', () => {
