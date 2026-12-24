@@ -35,7 +35,7 @@ import { shopifyCartId } from './shopify-cart';
 import { appClickSignalsEnabled, collectClickSignals, fetchIpV4Token, ipEchoUrl, IP_ECHO_TIMEOUT_MS } from './click-signals';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replaySampleHit, replayTrackPayload } from './replay-loader';
-import { PageSignals, SIGNALS_SAMPLE_SALT } from './page-signals';
+import { PageSignals, SIGNALS_SAMPLE_SALT, type SignalIds } from './page-signals';
 import { EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
 import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, isHandoffSourceApp } from './in-app-handoff';
 import {
@@ -881,7 +881,8 @@ class Datalyr {
         this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
         this.setBrowserSendLog(remote?.browser_send_log === true);
         const signals = remote?.page_signals;
-        this.signalsRate = signals === true ? 1 : Number((signals && signals.sampleRate) || 0) || 0;
+        const rate = signals === true ? 1 : signals && signals.sampleRate;
+        this.signalsRate = typeof rate === 'number' ? rate : 0; // anything else is off
         // first_party_modules / google_tag_gateway: decided before any module or gtag.js loads.
         setFirstPartySwitches(remote);
         // Switch on now but not at the landing capture: add the landing URL's ids to this visit.
@@ -1373,6 +1374,7 @@ class Datalyr {
     }
     if (!this.allowCall('page', [properties])) return;
     const at = this.callAt;
+    if (!at) this.signals?.routeChanged(); // also a route the site reports itself (trackSPA: false)
 
     // record one customer-journey touchpoint per session so touchpoint_count /
     // days_since_first_touch become real multi-touch signals (addTouchpoint had no
@@ -2352,7 +2354,9 @@ class Datalyr {
       console.warn('[Datalyr] SDK not initialized. Call init() first.');
       return;
     }
-    this.sawExperiment(experimentView(`${experiment}.${variant}`, 'call'));
+    // A version that is not known yet (undefined) is not a version called "undefined".
+    const known = [experiment, variant].every((name) => typeof name === 'string' || typeof name === 'number');
+    this.sawExperiment(experimentView(known && `${experiment}.${variant}`, 'call'));
   }
 
   private sawExperiment(view: ExperimentView | null): void {
@@ -2413,17 +2417,26 @@ class Datalyr {
   private syncSignals(): void {
     const allowed = (): boolean => this.initialized && this.signalsRate > 0 && this.config.privacyMode !== 'strict' && this.shouldTrack();
     if (!allowed()) {
-      this.signals?.stop();
+      if (!this.signals) return;
+      this.signals.stop();
       this.signals = null;
+      this.routed = true; // after a later yes: from then on, never the refused time
       return;
     }
-    if (this.signals || isAutomatedBrowser() || !replaySampleHit(this.session.getSessionId(), this.signalsRate, SIGNALS_SAMPLE_SALT)) return;
+    if (this.signals) {
+      this.signals.routeChanged(); // another visitor since a logout
+      return;
+    }
+    const ids = (): SignalIds | null => {
+      const session = this.session.getSessionId();
+      return replaySampleHit(session, this.signalsRate, SIGNALS_SAMPLE_SALT) ? [this.identity.getAnonymousId(), session] : null;
+    };
+    if (isAutomatedBrowser() || !ids()) return;
     this.signals = new PageSignals({
       workspaceId: this.config.workspaceId,
       sdkVersion: SDK_VERSION,
       endpoint: REPLAY_ENDPOINT,
-      visitorId: this.identity.getAnonymousId(),
-      sessionId: this.session.getSessionId(),
+      ids,
       routed: this.routed,
       allowed,
     });
@@ -3882,11 +3895,11 @@ class Datalyr {
   private handleSpaNavigation(): void {
     const path = window.location.pathname + window.location.search + window.location.hash;
     if (path === this.lastSpaPath) return;
+    // A page that only cleans its query is still the page that was opened.
+    if (path.split(/[?#]/)[0] !== this.lastSpaPath?.split(/[?#]/)[0]) this.routed = true;
     this.lastSpaPath = path;
-    this.routed = true;
     this.attribution.clearCache();
     this.page();
-    this.signals?.routeChanged();
     this.readPageExperiments();
     // A router navigation replaces the URL and drops the in-app handoff token.
     this.inAppHandoffWrite?.();

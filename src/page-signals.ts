@@ -28,13 +28,16 @@ export const SIGNAL_DEAD_REACT_MS = 100;
 export const SIGNALS_SAMPLE_SALT = 'signals:';
 const MAX_SENDS = 10;
 const MEASURE_MS = 250;
+/** A browser reports a tap only after the next paint, often after the route change it caused. */
+export const SIGNAL_LATE_MS = 1000;
+export type SignalIds = [visitor: string, session: string];
 
 export interface SignalsContext {
   workspaceId: string;
   sdkVersion: string;
   endpoint: string;
-  visitorId: string;
-  sessionId: string;
+  /** The visitor and session now; null = a session outside the sample. */
+  ids(): SignalIds | null;
   /** A route change already happened: the load times belong to a page view that is over. */
   routed: boolean;
   /** Consent, read again at every send. */
@@ -43,6 +46,7 @@ export interface SignalsContext {
 
 interface View {
   id: string;
+  ids: SignalIds | null; // whose view it is, whatever happens after
   path: string;
   start: number; // performance.now() clock
   at: number; // the same moment, epoch ms: one value for every send of this view
@@ -53,6 +57,7 @@ interface View {
   shift: { sum: number; first: number; last: number };
   taps: Array<[id: number, ms: number]>;
   tapsBefore: number;
+  tapsAfter: number | null; // null until the view is over
   visible: number;
   since: number | null; // visible since
   bottom: number;
@@ -69,6 +74,8 @@ const whole = (n: number | null): number | null => (n === null ? null : Math.rou
 
 export class PageSignals {
   private view!: View;
+  private last: View | null = null; // over, waiting for its late entries
+  private lastTimer: ReturnType<typeof setTimeout> | undefined;
   private sent = false; // since the page was last visible
   private removers: Array<() => void> = [];
   private observers: Array<[PerformanceObserver, (entry: any) => void]> = [];
@@ -96,18 +103,20 @@ export class PageSignals {
       this.on(window, 'scroll', () => { this.reacted(true); this.measureSoon(MEASURE_MS); });
       // Text was selected. A plain click moves the caret, which is the same event and no answer.
       this.on(document, 'selectionchange', () => { if (document.getSelection()?.isCollapsed === false) this.reacted(true); });
-      const failed = (): void => { this.view.err++; };
-      this.on(window, 'error', failed, false); // not capture: a missing image is not a script error
-      this.on(window, 'unhandledrejection', failed);
+      // Not capture: a missing image is not a script error. Nor is the browser's own ResizeObserver notice.
+      this.on(window, 'error', (e) => { if (!/^ResizeObserver/.test((e as ErrorEvent).message)) this.view.err++; }, false);
+      this.on(window, 'unhandledrejection', () => { this.view.err++; });
       this.on(document, 'visibilitychange', () => (document.visibilityState === 'hidden' ? this.leave() : this.back()));
       this.on(window, 'pagehide', () => this.leave());
       this.on(window, 'pageshow', () => this.back());
 
       this.observe('largest-contentful-paint', (e) => {
-        if (this.view.load && e.startTime < this.hiddenAt) this.view.lcp = Math.max(0, e.startTime - this.activation);
+        const view = this.viewAt(e);
+        if (view?.load && e.startTime < this.hiddenAt) view.lcp = Math.max(0, e.startTime - this.activation);
       });
       this.observe('paint', (e) => {
-        if (this.view.load && e.name === 'first-contentful-paint' && e.startTime < this.hiddenAt) this.view.fcp = Math.max(0, e.startTime - this.activation);
+        const view = this.viewAt(e);
+        if (view?.load && e.name === 'first-contentful-paint' && e.startTime < this.hiddenAt) view.fcp = Math.max(0, e.startTime - this.activation);
       });
       this.observe('layout-shift', (e) => this.shifted(e));
       if (this.types.includes('event')) {
@@ -119,11 +128,21 @@ export class PageSignals {
     }
   }
 
-  /** A route change: the page view on the old path is over. An anchor or a query change is not one. */
+  /**
+   * A route change, or another visitor on this page (a logout): the page view is over. An
+   * anchor or a query change is not one. It is sent a moment later, with its last tap.
+   */
   routeChanged(): void {
     try {
-      if (!this.view || this.path() === this.view.path) return;
-      if (!this.sent) this.send(false);
+      const { view } = this;
+      if (!view || (this.path() === view.path && this.ctx.ids()?.[0] === view.ids?.[0])) return;
+      this.flush();
+      if (!this.sent) {
+        this.close();
+        view.tapsAfter = tapCount();
+        this.last = view;
+        this.lastTimer = setTimeout(() => this.flush(), SIGNAL_LATE_MS);
+      }
       this.newView(false);
     } catch {
       // never break the page
@@ -137,16 +156,20 @@ export class PageSignals {
     this.settleAll();
     if (this.measureTimer) clearTimeout(this.measureTimer);
     this.measureTimer = null;
+    clearTimeout(this.lastTimer);
+    this.last = null;
   }
 
   private newView(load: boolean): void {
     this.settleAll();
+    if (this.measureTimer) clearTimeout(this.measureTimer); // it would measure the new page where the old one was scrolled to
+    this.measureTimer = null;
     const start = load ? this.activation : now();
     const hidden = document.visibilityState === 'hidden';
     this.view = {
-      id: generateUUID(), path: this.path(), start, at: Math.round(Date.now() - now() + start), load, lcp: null, fcp: null,
+      id: generateUUID(), ids: this.ctx.ids(), path: this.path(), start, at: Math.round(Date.now() - now() + start), load, lcp: null, fcp: null,
       cls: this.types.includes('layout-shift') ? 0 : null, shift: { sum: 0, first: 0, last: 0 },
-      taps: [], tapsBefore: load ? 0 : tapCount(),
+      taps: [], tapsBefore: load ? 0 : tapCount(), tapsAfter: null,
       visible: 0, since: hidden ? null : this.hiddenAt === Infinity ? start : now(),
       bottom: 0, height: 0, rage: 0, dead: 0, err: 0, n: 0,
     };
@@ -176,10 +199,16 @@ export class PageSignals {
     }
   }
 
+  /** The page view an entry belongs to, by when it happened. */
+  private viewAt(entry: any): View | null {
+    if (entry.startTime >= this.view.start || this.view.load) return this.view;
+    return this.last && entry.startTime >= this.last.start ? this.last : null;
+  }
+
   /** CLS: the worst burst of layout shifts (gaps under 1 s, at most 5 s), not those a tap caused. */
   private shifted(entry: any): void {
-    const { view } = this;
-    if (entry.hadRecentInput || entry.startTime < view.start) return;
+    const view = this.viewAt(entry);
+    if (!view || entry.hadRecentInput || entry.startTime < view.start) return;
     const { shift } = view;
     if (shift.sum && entry.startTime - shift.last < 1000 && entry.startTime - shift.first < 5000) shift.sum += entry.value;
     else { shift.sum = entry.value; shift.first = entry.startTime; }
@@ -189,8 +218,8 @@ export class PageSignals {
 
   /** INP: keep the ten slowest interactions; one interaction reports several entries. */
   private tapped(entry: any): void {
-    const { view } = this;
-    if (!entry.interactionId || entry.startTime < view.start) return;
+    const view = this.viewAt(entry);
+    if (!view || !entry.interactionId || entry.startTime < view.start) return;
     const same = view.taps.find((tap) => tap[0] === entry.interactionId);
     if (same) same[1] = Math.max(same[1], entry.duration);
     else view.taps.push([entry.interactionId, entry.duration]);
@@ -266,22 +295,43 @@ export class PageSignals {
   private leave(): void {
     if (this.sent) return;
     this.settleAll();
-    this.send(true);
+    this.close();
+    this.flush();
+    this.measure();
+    this.send(this.view);
     this.hiddenAt = Math.min(this.hiddenAt, now());
   }
 
-  private send(measure: boolean): void {
-    const { view, ctx } = this;
-    for (const [observer, handler] of this.observers) observer.takeRecords().forEach(handler);
+  /** The visitor stops looking at the page view. */
+  private close(): void {
+    const { view } = this;
+    this.drain();
     if (view.since !== null) view.visible += now() - view.since;
     view.since = null;
     this.sent = true;
-    if (view.n >= MAX_SENDS || !ctx.allowed()) return;
-    if (measure) this.measure();
+  }
+
+  private drain(): void {
+    for (const [observer, handler] of this.observers) observer.takeRecords().forEach(handler);
+  }
+
+  /** Send the page view that is over. */
+  private flush(): void {
+    clearTimeout(this.lastTimer);
+    if (!this.last) return;
+    this.drain();
+    const view = this.last;
+    this.last = null;
+    this.send(view);
+  }
+
+  private send(view: View): void {
+    const { ctx } = this;
+    if (!view.ids || view.n >= MAX_SENDS || !ctx.allowed()) return;
     // The slowest interaction, leaving one out for every 50.
-    const tap = view.taps[Math.min(view.taps.length - 1, Math.floor((tapCount() - view.tapsBefore) / 50))];
+    const tap = view.taps[Math.min(view.taps.length - 1, Math.floor(((view.tapsAfter ?? tapCount()) - view.tapsBefore) / 50))];
     const body = JSON.stringify({
-      w: ctx.workspaceId, v: ctx.visitorId, s: ctx.sessionId, p: view.id, n: ++view.n, sv: ctx.sdkVersion,
+      w: ctx.workspaceId, v: view.ids[0], s: view.ids[1], p: view.id, n: ++view.n, sv: ctx.sdkVersion,
       t: view.at, path: view.path, nav: view.load ? 'load' : 'route',
       lcp: whole(view.lcp), fcp: whole(view.fcp), inp: tap ? whole(tap[1]) : null,
       cls: view.cls === null ? null : Math.round(view.cls * 1e4) / 1e4,

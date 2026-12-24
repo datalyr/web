@@ -11,6 +11,8 @@ import { storage } from './storage';
 export const EXPERIMENT_PARAM = 'dl_exp';
 export const EXPERIMENTS_KEY = 'dl_experiments';
 export const MAX_EXPERIMENTS = 50;
+/** The most versions one page can name: a crafted link must not send hundreds of events. */
+export const MAX_PAGE_EXPERIMENTS = 10;
 /** The second question, when the first config came without any switch. */
 export const EXPERIMENTS_ASK_AGAIN_MS = 1500;
 
@@ -40,7 +42,7 @@ export function pageExperimentViews(): ExperimentView[] {
   } catch {
     // best-effort: never break the page
   }
-  return views.filter((view): view is ExperimentView => !!view);
+  return views.filter((view): view is ExperimentView => !!view).slice(0, MAX_PAGE_EXPERIMENTS);
 }
 
 /** True when this is the visitor's first version of the experiment here; it is then remembered. */

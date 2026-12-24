@@ -3,7 +3,7 @@
  * the browser cannot measure is null, never 0.
  */
 import {
-  PageSignals, SIGNAL_DEAD_REACT_MS, SIGNAL_DEAD_WAIT_MS, SIGNAL_RAGE_CLICKS, SIGNAL_RAGE_RADIUS_PX, SIGNAL_RAGE_WINDOW_MS,
+  PageSignals, SIGNAL_DEAD_REACT_MS, SIGNAL_DEAD_WAIT_MS, SIGNAL_LATE_MS, SIGNAL_RAGE_CLICKS, SIGNAL_RAGE_RADIUS_PX, SIGNAL_RAGE_WINDOW_MS,
 } from '../src/page-signals';
 import * as heat from '../src/replay/heat';
 
@@ -43,7 +43,7 @@ function pass(ms: number): void {
 function start(context: Record<string, unknown> = {}): PageSignals {
   running = new PageSignals({
     workspaceId: 'ws_1', sdkVersion: '9.9.9', endpoint: 'https://replay.example/replay',
-    visitorId: 'anon_1', sessionId: 'sess_1', routed: false, allowed: () => true, ...context,
+    ids: () => ['anon_1', 'sess_1'], routed: false, allowed: () => true, ...context,
   } as any);
   running.start();
   return running;
@@ -97,6 +97,8 @@ test('one summary when the page is hidden: every figure, the path only, plain te
     'layout-shift': [
       { startTime: 800, value: 0.05 }, { startTime: 1200, value: 0.05 }, // one burst
       { startTime: 1900, value: 0.4, hadRecentInput: true }, // the visitor's own tap
+      { startTime: 1950, value: 0.02 }, // still the first burst
+      { startTime: 3500, value: 0.07 }, { startTime: 3600, value: 0.02 }, // another one, smaller
     ],
     'first-input': [{ interactionId: 7, startTime: 1500, duration: 16 }],
   };
@@ -107,7 +109,8 @@ test('one summary when the page is hidden: every figure, the path only, plain te
   window.dispatchEvent(new Event('scroll'));
   pass(8000);
   (window as any).scrollY = 0; // back at the top: the deepest point stays
-  window.dispatchEvent(new Event('error'));
+  window.dispatchEvent(new ErrorEvent('error', { message: 'x is not defined' }));
+  window.dispatchEvent(new ErrorEvent('error', { message: 'ResizeObserver loop completed with undelivered notifications.' }));
   show('hidden');
   window.dispatchEvent(new Event('pagehide')); // the same leave
 
@@ -117,7 +120,7 @@ test('one summary when the page is hidden: every figure, the path only, plain te
   const [body] = sent();
   expect(body).toEqual({
     w: 'ws_1', v: 'anon_1', s: 'sess_1', p: expect.any(String), n: 1, sv: '9.9.9', t: expect.any(Number), path: '/pricing', nav: 'load',
-    lcp: 1451, fcp: 700, inp: 180, cls: 0.1, vis: 10000, depth: 0.75, rage: 0, dead: 0, err: 1,
+    lcp: 1451, fcp: 700, inp: 180, cls: 0.12, vis: 10000, depth: 0.75, rage: 0, dead: 0, err: 1,
   });
   expect(beacon.mock.calls[0][1]).not.toMatch(/example\.com|email|#top/);
 });
@@ -168,11 +171,12 @@ test('a route change ends the page view; an anchor or a query does not', () => {
   history.pushState(null, '', '/signup');
   signals.routeChanged();
   emit('largest-contentful-paint', { startTime: 2500 });
-  emit('event', { interactionId: 3, startTime: 1500, duration: 400 }); // on the page before
+  emit('event', { interactionId: 3, startTime: 1500, duration: 400 }); // the tap that changed the page, reported after it
   pass(1500);
+  emit('event', { interactionId: 4, startTime: 1600, duration: 900 }); // too late: the page before is sent
   show('hidden');
   const [first, second] = sent();
-  expect(first).toMatchObject({ path: '/pricing', nav: 'load', lcp: 1000 });
+  expect(first).toMatchObject({ path: '/pricing', nav: 'load', lcp: 1000, inp: 400, vis: 2000 });
   expect(second).toMatchObject({ path: '/signup', nav: 'route', lcp: null, inp: null, vis: 1500, n: 1 });
   expect(second.p).not.toBe(first.p);
 });
@@ -256,4 +260,53 @@ test('a refused beacon goes out as a request that needs no preflight', () => {
   show('hidden');
   global.fetch = before;
   expect(request).toHaveBeenCalledWith('https://replay.example/replay?mode=signals', expect.objectContaining({ keepalive: true, mode: 'no-cors', method: 'POST' }));
+});
+
+test('left right after a route change: both page views are sent, each with its own entries', () => {
+  start();
+  history.pushState(null, '', '/signup');
+  running!.routeChanged();
+  pass(300);
+  observers.find((o) => o.type === 'event')!.queued.push(
+    { interactionId: 1, startTime: 1900, duration: 250 }, { interactionId: 2, startTime: 2100, duration: 90 },
+  );
+  window.dispatchEvent(new Event('pagehide'));
+  expect(sent().map((b) => [b.path, b.inp, b.vis])).toEqual([['/pricing', 250, 2000], ['/signup', 90, 300]]);
+  pass(SIGNAL_LATE_MS * 2);
+  expect(sent()).toHaveLength(2);
+});
+
+test('a scroll just before a route change never measures the new page', () => {
+  start();
+  pass(1000); // drawn and measured: 750 of 3000
+  (window as any).scrollY = 2250;
+  window.dispatchEvent(new Event('scroll'));
+  history.pushState(null, '', '/signup');
+  running!.routeChanged();
+  pass(300);
+  (window as any).scrollY = 0;
+  pass(5000);
+  show('hidden');
+  expect(sent().map((b) => b.depth)).toEqual([0.25, 0.25]);
+});
+
+test('a page view belongs to who saw it; another visitor on the same page starts another one', () => {
+  let ids: [string, string] | null = ['anon_1', 'sess_1'];
+  start({ ids: () => ids });
+  ids = ['anon_1', 'sess_2']; // the session rolled over while the page stayed open
+  running!.routeChanged();
+  show('hidden');
+  show('visible');
+  ids = ['anon_2', 'sess_3']; // a logout
+  running!.routeChanged();
+  pass(500);
+  show('hidden');
+  ids = null; // the next session is outside the sample
+  show('visible');
+  history.pushState(null, '', '/signup');
+  running!.routeChanged();
+  pass(5000);
+  show('hidden');
+  expect(sent().slice(0, 1).map((b) => [b.v, b.s, b.path])).toEqual([['anon_1', 'sess_1', '/pricing']]);
+  expect(new Set(sent().map((b) => `${b.v} ${b.s} ${b.path}`))).toEqual(new Set(['anon_1 sess_1 /pricing', 'anon_2 sess_3 /pricing']));
 });

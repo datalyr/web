@@ -5,7 +5,7 @@
  */
 export {}; // module scope
 
-import { experimentView, isFirstVersion, MAX_EXPERIMENTS, EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY } from '../src/experiments';
+import { experimentView, isFirstVersion, MAX_EXPERIMENTS, MAX_PAGE_EXPERIMENTS, EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY } from '../src/experiments';
 import { storage } from '../src/storage';
 
 type SdkModule = typeof import('../src/index');
@@ -205,6 +205,50 @@ describe('experiments and page signals in the SDK', () => {
     window.dispatchEvent(new Event('pagehide'));
     expect(summaries()).toEqual([expect.objectContaining({ w: 'ws-experiments', v: instance.getAnonymousId(), s: instance.getSessionId(), path: '/', nav: 'load' })]);
     expect(events).toHaveLength(before);
+  });
+
+  test('page signals: a logout ends the page view; the next visitor has their own', async () => {
+    await start(ON);
+    const before = [instance.getAnonymousId(), instance.getSessionId()];
+    instance.reset();
+    window.dispatchEvent(new Event('pagehide'));
+    const after = [instance.getAnonymousId(), instance.getSessionId()];
+    expect(after[0]).not.toBe(before[0]);
+    expect(summaries().map((b) => [b.v, b.s])).toEqual([before, after]);
+  });
+
+  test('page signals: a cleaned query keeps the landing view; a yes after a no starts from then', async () => {
+    history.replaceState(null, '', '/?utm_source=x');
+    create(ON);
+    history.replaceState(null, '', '/');
+    await instance.ready();
+    await settle();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()[0].nav).toBe('load');
+    instance.setConsent({ analytics: false, marketing: false });
+    instance.setConsent({ analytics: true, marketing: true });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()[1]).toMatchObject({ nav: 'route', n: 1 });
+  });
+
+  test('a version that is not known yet is not recorded, and does not block the real one', async () => {
+    await start(ON);
+    instance.experiment('hero', undefined);
+    instance.experiment('hero', null);
+    instance.experiment('hero', 'b');
+    instance.experiment('price', 2);
+    expect(views()).toEqual([{ experiment: 'hero', variant: 'b', source: 'call' }, { experiment: 'price', variant: '2', source: 'call' }]);
+  });
+
+  test('a crafted link names at most ten versions', async () => {
+    history.replaceState(null, '', `/?${Array.from({ length: 200 }, (_, i) => `dl_exp=e${i}.a`).join('&')}`);
+    await start(ON);
+    expect(views()).toHaveLength(MAX_PAGE_EXPERIMENTS);
+  });
+
+  test.each([['100'], [true], [null], [NaN]])('a sample rate that is not a number (%p) measures nobody', async (sampleRate) => {
+    await start({ page_signals: { sampleRate } });
+    expect(instance.signals).toBeNull();
   });
 
   test('page signals off: strict mode, an automated browser, a session outside the sample, destroy()', async () => {
