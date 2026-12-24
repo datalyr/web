@@ -110,7 +110,7 @@ export function switchAnswer(remote: SdkRemoteConfig | null | undefined, key: 'c
   if (!remote || typeof remote !== 'object') return null;
   const answer = remote[key];
   if (answer !== undefined && answer !== null) return answer === true;
-  return SAME_READ_SWITCHES.some((other) => remote[other] === true) ? false : null;
+  return SAME_READ_SWITCHES.some((other) => !!remote[other]) ? false : null;
 }
 
 /** The consent_tools "on" this browser last saw for the workspace (7 days), or null. */

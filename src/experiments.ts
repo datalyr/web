@@ -15,6 +15,7 @@ export const MAX_EXPERIMENTS = 50;
 export const MAX_PAGE_EXPERIMENTS = 10;
 /** The second question, when the first config came without any switch. */
 export const EXPERIMENTS_ASK_AGAIN_MS = 1500;
+export const EXPERIMENTS_READ_AGAIN_MS = 1000;
 
 export type ExperimentSource = 'link' | 'tag' | 'call';
 export type ExperimentView = [experiment: string, variant: string, source: ExperimentSource];

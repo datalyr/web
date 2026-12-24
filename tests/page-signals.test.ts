@@ -43,7 +43,7 @@ function pass(ms: number): void {
 function start(context: Record<string, unknown> = {}): PageSignals {
   running = new PageSignals({
     workspaceId: 'ws_1', sdkVersion: '9.9.9', endpoint: 'https://replay.example/replay',
-    ids: () => ['anon_1', 'sess_1'], routed: false, allowed: () => true, ...context,
+    ids: () => ['anon_1', 'sess_1'], routed: false, hiddenAt: Infinity, allowed: () => true, ...context,
   } as any);
   running.start();
   return running;
@@ -144,6 +144,38 @@ test('load times are left out when the page was opened in the background', () =>
   pass(500);
   show('hidden');
   expect(sent()[0]).toMatchObject({ lcp: null, fcp: null, vis: 500 }); // seen only since the script knows
+});
+
+test('hidden before the script started, in a browser that keeps no record of it', () => {
+  entries = { 'largest-contentful-paint': [{ startTime: 500 }, { startTime: 1200 }], paint: [{ name: 'first-contentful-paint', startTime: 1100 }] };
+  clock = 300_000;
+  start({ hiddenAt: 1000 });
+  pass(500);
+  show('hidden');
+  expect(sent()[0]).toMatchObject({ lcp: 500, fcp: null, vis: 500 }); // not the five minutes before
+});
+
+test('a browser with its own record is believed over the script', () => {
+  entries = { 'visibility-state': [{ name: 'visible', startTime: 0 }], 'largest-contentful-paint': [{ startTime: 1200 }] };
+  start({ hiddenAt: 0 }); // a prerendered page counts as hidden until it is shown
+  show('hidden');
+  expect(sent()[0]).toMatchObject({ lcp: 1200, vis: 2000 });
+});
+
+test('nothing thrown while sending reaches the page', () => {
+  const before = global.fetch;
+  global.fetch = (() => undefined) as any; // wrapped by the site
+  beacon.mockReturnValue(false);
+  start();
+  history.pushState(null, '', '/signup');
+  running!.routeChanged();
+  expect(() => pass(SIGNAL_LATE_MS)).not.toThrow();
+  beacon.mockImplementation(() => { throw new TypeError('blocked'); });
+  history.pushState(null, '', '/thanks');
+  running!.routeChanged();
+  expect(() => pass(SIGNAL_LATE_MS)).not.toThrow();
+  global.fetch = before;
+  expect(beacon).toHaveBeenCalledTimes(2);
 });
 
 test('a visitor who comes back sends the same page view again, with the totals', () => {

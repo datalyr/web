@@ -36,7 +36,7 @@ import { appClickSignalsEnabled, collectClickSignals, fetchIpV4Token, ipEchoUrl,
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replaySampleHit, replayTrackPayload } from './replay-loader';
 import { PageSignals, SIGNALS_SAMPLE_SALT, type SignalIds } from './page-signals';
-import { EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
+import { EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_READ_AGAIN_MS, EXPERIMENTS_KEY, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
 import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, isHandoffSourceApp } from './in-app-handoff';
 import {
   generateUUID,
@@ -231,10 +231,15 @@ class Datalyr {
   // page_signals (remote switch): share of sessions measured, 0 = off (page-signals.ts).
   private signalsRate = 0;
   private signals: PageSignals | null = null;
-  private routed = false; // the address changed since the page loaded (handleSpaNavigation)
+  // From here on a page view is not the one that was opened: the address changed, tracking
+  // was refused, or the visitor was not in the sample. Its load times are never sent.
+  private routed = false;
+  private landingPath = ''; // the path at init
+  private hiddenAt = Infinity; // when the page was first hidden, for browsers that keep no record of it
   // experiment_tracking (remote switch): null until this page's config has answered (experiments.ts).
   private experimentsOn: boolean | null = null;
   private experimentsAsked = false;
+  private experimentsAgain = false; // refused after the answer: read once more after a later yes
   // Versions seen before that answer. Memory only.
   private pendingExperiments: ExperimentView[] = [];
 
@@ -407,6 +412,8 @@ class Datalyr {
     this.queue = new EventQueue(this.config);
     // Read now: a router or another script may take the parameter out of the address.
     this.pendingExperiments = pageExperimentViews();
+    this.landingPath = window.location.pathname;
+    this.hiddenAt = document.visibilityState === 'hidden' ? 0 : Infinity;
     this.fingerprint = new FingerprintCollector({
       privacyMode: this.config.privacyMode,
       enableFingerprinting: this.config.enableFingerprinting
@@ -1835,6 +1842,7 @@ class Datalyr {
     this.replayHeldCalls();
     this.syncInAppHandoff();
     this.syncReplay();
+    this.startExperiments();
     this.log('User opted in');
   }
 
@@ -1903,6 +1911,7 @@ class Datalyr {
 
     // consent_tools: an explicit answer may meet a held destination's rule.
     this.replayHeldCalls();
+    this.startExperiments();
     if (this.consentTools) void this.container?.releaseHeldDestinations();
 
     this.log('Consent updated:', consent);
@@ -2372,18 +2381,23 @@ class Datalyr {
    * After the first page view: send the versions seen so far when the config says "on", forget
    * them when it says "off". An answer without any switch says neither (the server had not
    * read them yet): nothing is sent, and a page that names a version asks once more, so that
-   * its visitor is not missing from the test's results.
+   * its visitor is not missing from the test's results. After a refusal, a later yes sends them.
    */
   private startExperiments(remote = this.container?.getRemoteConfig()): void {
-    if (this.experimentsOn !== null || !this.initialized || !this.initialPageViewReady) return;
+    if ((this.experimentsOn !== null && !this.experimentsAgain) || !this.initialized || !this.initialPageViewReady) return;
     if (!this.shouldTrack() && !this.heldForAnswer('analytics')) return; // a later grant may still allow it
-    this.experimentsOn = switchAnswer(remote, 'experiment_tracking');
+    this.experimentsAgain = false;
+    this.experimentsOn ??= switchAnswer(remote, 'experiment_tracking');
     if (this.experimentsOn === null) {
       const container = this.container;
       if (!container || this.experimentsAsked || !(this.pendingExperiments.length || pageExperimentViews().length)) return;
       this.experimentsAsked = true;
       setTimeout(() => {
-        if (this.container !== container || !this.shouldTrack()) return;
+        if (this.container !== container) return;
+        if (!this.shouldTrack() && !this.heldForAnswer('analytics')) {
+          this.experimentsAsked = false; // a later yes asks
+          return;
+        }
         container.readRemoteConfigAgain().then((again) => {
           if (this.container === container) this.startExperiments(again);
         }).catch(() => undefined);
@@ -2398,8 +2412,11 @@ class Datalyr {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => this.readPageExperiments(), { once: true });
   }
 
-  private readPageExperiments(): void {
-    if (this.initialized && this.experimentsOn) pageExperimentViews().forEach((view) => this.sawExperiment(view));
+  /** Now, and once more a moment later: a router may still have to add the page's tag. */
+  private readPageExperiments(again = true): void {
+    if (!this.initialized || !this.experimentsOn) return;
+    pageExperimentViews().forEach((view) => this.sawExperiment(view));
+    if (again) setTimeout(() => this.readPageExperiments(false), EXPERIMENTS_READ_AGAIN_MS);
   }
 
   /** `$experiment_viewed`, once per visitor per experiment. Follows consent like any event. */
@@ -2417,30 +2434,42 @@ class Datalyr {
   private syncSignals(): void {
     const allowed = (): boolean => this.initialized && this.signalsRate > 0 && this.config.privacyMode !== 'strict' && this.shouldTrack();
     if (!allowed()) {
-      if (!this.signals) return;
-      this.signals.stop();
+      // After a later yes: from then on, never the refused time.
+      if (this.signals || this.trackingRefused()) this.routed = true;
+      this.signals?.stop();
       this.signals = null;
-      this.routed = true; // after a later yes: from then on, never the refused time
-      return;
-    }
-    if (this.signals) {
-      this.signals.routeChanged(); // another visitor since a logout
       return;
     }
     const ids = (): SignalIds | null => {
       const session = this.session.getSessionId();
       return replaySampleHit(session, this.signalsRate, SIGNALS_SAMPLE_SALT) ? [this.identity.getAnonymousId(), session] : null;
     };
-    if (isAutomatedBrowser() || !ids()) return;
+    const sampled = ids(); // first: it can renew the session, which comes back here
+    if (this.signals) {
+      this.signals.routeChanged(); // another visitor since a logout
+      return;
+    }
+    if (isAutomatedBrowser()) return;
+    if (!sampled) {
+      this.routed = true; // so far this page belongs to somebody who is not measured
+      return;
+    }
     this.signals = new PageSignals({
       workspaceId: this.config.workspaceId,
       sdkVersion: SDK_VERSION,
       endpoint: REPLAY_ENDPOINT,
       ids,
-      routed: this.routed,
+      routed: this.routed || window.location.pathname !== this.landingPath,
+      hiddenAt: this.hiddenAt,
       allowed,
     });
     this.signals.start();
+  }
+
+  /** A real no: not a question still open, nor a store's consent API that has not loaded yet. */
+  private trackingRefused(): boolean {
+    return !this.shouldTrack() && !this.heldForAnswer('analytics')
+      && (this.shopifyAnalyticsConsent() !== false || !!this.getShopifyCustomerPrivacy());
   }
 
   /**
@@ -3007,10 +3036,15 @@ class Datalyr {
     this.queue.clearOffline();
     // A later yes on this page still gets its own page view, as before.
     if (this.heldCalls.some((call) => call.landing)) this.initialPageViewSent = false;
+    // The versions this page showed are sent after a later yes too, the page's own again.
+    this.heldCalls.forEach(({ method, args }) => {
+      if (method === 'viewExperiment') this.pendingExperiments.push(args as ExperimentView);
+    });
+    this.experimentsAgain = this.experimentsOn !== null;
+    storage.remove(EXPERIMENTS_KEY);
     this.heldCalls = [];
     this.heldLanding = null;
     this.earlyPixelEvents = [];
-    storage.remove(EXPERIMENTS_KEY); // the unsent ones are sent again after a later yes
   }
 
   /**
@@ -3929,6 +3963,7 @@ class Datalyr {
     this.unloadHandler = () => { this.endSwitchWait(); this.sendPendingShopifyView(); this.reportShopifyCartFromCookie(); this.sendLog?.arm(); this.queue.forceFlush(true); if (this.sendLog) this.queue.beaconExtraOnly(); };
     this.visibilityHandler = () => {
       if (document.visibilityState === 'hidden') {
+        this.hiddenAt = Math.min(this.hiddenAt, window.performance?.now?.() ?? 0);
         this.endSwitchWait();
         this.sendPendingShopifyView();
         this.reportShopifyCartFromCookie();
@@ -4089,6 +4124,7 @@ class Datalyr {
     this.routed = false;
     this.experimentsOn = null;
     this.experimentsAsked = false;
+    this.experimentsAgain = false;
     this.pendingExperiments = [];
     this.session?.onSessionChange(null);
     if (this.inAppHandoffTimer) {

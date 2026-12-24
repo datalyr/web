@@ -40,6 +40,8 @@ export interface SignalsContext {
   ids(): SignalIds | null;
   /** A route change already happened: the load times belong to a page view that is over. */
   routed: boolean;
+  /** When the page was first hidden, Infinity = never: used where the browser keeps no record. */
+  hiddenAt: number;
   /** Consent, read again at every send. */
   allowed(): boolean;
 }
@@ -94,8 +96,10 @@ export class PageSignals {
       const entries = (type: string): any[] => performance.getEntriesByType?.(type) ?? [];
       this.types = typeof PerformanceObserver === 'undefined' ? [] : PerformanceObserver.supportedEntryTypes ?? [];
       this.activation = entries('navigation')[0]?.activationStart || 0;
-      const hidden = entries('visibility-state').find((e) => e.name === 'hidden' && e.startTime >= this.activation);
+      const states = entries('visibility-state'); // Chromium only
+      const hidden = states.find((e) => e.name === 'hidden' && e.startTime >= this.activation);
       if (hidden) this.hiddenAt = hidden.startTime;
+      else if (!states.length && this.ctx.hiddenAt < Infinity) this.hiddenAt = this.ctx.hiddenAt;
       else if (document.visibilityState === 'hidden') this.hiddenAt = 0;
       this.newView(!this.ctx.routed);
 
@@ -120,7 +124,7 @@ export class PageSignals {
       });
       this.observe('layout-shift', (e) => this.shifted(e));
       if (this.types.includes('event')) {
-        this.observe('event', (e) => this.tapped(e), { durationThreshold: 40 });
+        this.observe('event', (e) => this.tapped(e), { durationThreshold: 16 });
         this.observe('first-input', (e) => this.tapped(e)); // also when it was fast
       }
     } catch {
@@ -191,7 +195,7 @@ export class PageSignals {
   private observe(type: string, handler: (entry: any) => void, options: Record<string, unknown> = {}): void {
     if (!this.types.includes(type)) return;
     try {
-      const observer = new PerformanceObserver((list) => list.getEntries().forEach(handler));
+      const observer = new PerformanceObserver((list) => { try { list.getEntries().forEach(handler); } catch { /* never break the page */ } });
       observer.observe({ type, buffered: true, ...options } as PerformanceObserverInit);
       this.observers.push([observer, handler]);
     } catch {
@@ -315,17 +319,29 @@ export class PageSignals {
     for (const [observer, handler] of this.observers) observer.takeRecords().forEach(handler);
   }
 
-  /** Send the page view that is over. */
+  /** Send the page view that is over. Also runs from a timer. */
   private flush(): void {
     clearTimeout(this.lastTimer);
     if (!this.last) return;
-    this.drain();
     const view = this.last;
+    try {
+      this.drain();
+    } catch {
+      // its late entries are missing
+    }
     this.last = null;
     this.send(view);
   }
 
   private send(view: View): void {
+    try {
+      this.post(view);
+    } catch {
+      // never break the page
+    }
+  }
+
+  private post(view: View): void {
     const { ctx } = this;
     if (!view.ids || view.n >= MAX_SENDS || !ctx.allowed()) return;
     // The slowest interaction, leaving one out for every 50.

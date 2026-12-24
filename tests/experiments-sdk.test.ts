@@ -5,7 +5,7 @@
  */
 export {}; // module scope
 
-import { experimentView, isFirstVersion, MAX_EXPERIMENTS, MAX_PAGE_EXPERIMENTS, EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY } from '../src/experiments';
+import { experimentView, isFirstVersion, MAX_EXPERIMENTS, MAX_PAGE_EXPERIMENTS, EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY, EXPERIMENTS_READ_AGAIN_MS } from '../src/experiments';
 import { storage } from '../src/storage';
 
 type SdkModule = typeof import('../src/index');
@@ -197,6 +197,70 @@ describe('experiments and page signals in the SDK', () => {
     await settle();
     expect(views()).toEqual([{ experiment: 'hero', variant: 'b', source: 'call' }]);
     expect(instance.signals).not.toBeNull();
+  });
+
+  test('refused, then a yes on the same page: its version is sent, also one the refusal dropped', async () => {
+    (window as any).OptanonActiveGroups = ',C0001,';
+    history.replaceState(null, '', '/?dl_exp=hero.b');
+    await start({ ...ON, consent_tools: true });
+    instance.experiment('price', 'a'); // waits for the answer
+    instance.setConsent({ analytics: false, marketing: false });
+    await settle();
+    expect(views()).toEqual([]);
+    instance.setConsent({ analytics: true, marketing: true });
+    expect(views()).toEqual(expect.arrayContaining([{ experiment: 'hero', variant: 'b', source: 'link' }, { experiment: 'price', variant: 'a', source: 'call' }]));
+    expect(views()).toHaveLength(2);
+    instance.setConsent({ analytics: true, marketing: true });
+    expect(views()).toHaveLength(2);
+  });
+
+  test('a tag the router adds after the route change is still read', async () => {
+    await start(ON);
+    history.pushState(null, '', '/offer');
+    await settle();
+    expect(views()).toEqual([]);
+    document.head.innerHTML = '<meta name="datalyr-experiment" content="offer.two">';
+    await new Promise((resolve) => setTimeout(resolve, EXPERIMENTS_READ_AGAIN_MS + 100));
+    expect(views()).toEqual([{ experiment: 'offer', variant: 'two', source: 'tag' }]);
+  });
+
+  test('page signals: refused before they started, a later yes measures only from then', async () => {
+    create(ON);
+    instance.setConsent({ analytics: false, marketing: true });
+    await instance.ready();
+    await settle();
+    expect(instance.signals).toBeNull();
+    instance.setConsent({ analytics: true, marketing: true });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toEqual([expect.objectContaining({ nav: 'route', lcp: null, fcp: null })]);
+  });
+
+  test('page signals: a banner answered with a first yes keeps the landing view', async () => {
+    (window as any).OptanonActiveGroups = ',C0001,';
+    await start({ ...ON, consent_tools: true });
+    (window as any).OptanonActiveGroups = ',C0001,C0002,C0004,';
+    window.dispatchEvent(new Event('OneTrustGroupsUpdated'));
+    await settle();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toEqual([expect.objectContaining({ nav: 'load' })]);
+  });
+
+  test('page signals: a visitor outside the sample leaves nothing to the next one', async () => {
+    await start({ page_signals: { sampleRate: 1e-9 } });
+    expect(instance.signals).toBeNull();
+    instance.signalsRate = 1; // the next session is in the sample
+    instance.reset();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toEqual([expect.objectContaining({ v: instance.getAnonymousId(), nav: 'route', lcp: null })]);
+  });
+
+  test('page signals: a route change the script was not told about is not the landing view', async () => {
+    create(ON, { trackSPA: false });
+    history.pushState(null, '', '/signup');
+    await instance.ready();
+    await settle();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toEqual([expect.objectContaining({ path: '/signup', nav: 'route' })]);
   });
 
   test('page signals: one summary with this visitor and session, not an event', async () => {
