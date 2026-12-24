@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.12.2
 
-- Meta's pixel counts a page opened without a page load (single-page sites) once. Before, Meta's script added a page view of its own to DATALYR's, so expect fewer Meta page views on such sites. Other Meta pixels of the site keep getting theirs, unless the site switched Meta's own page views off (`fbq.disablePushState`). Nothing changes with `trackSPA: false`, or where the page itself loads Meta's script first.
+- Meta's pixel counts a page opened without a page load (single-page sites) once. Before, Meta's script added a page view of its own to DATALYR's, so expect fewer Meta page views on such sites. Other Meta pixels of the site keep getting theirs, unless the site switched Meta's own page views off (`fbq.disablePushState`). Nothing changes with `trackSPA: false`, or where the page itself loads Meta's script first. (#87)
 
 ## 1.12.1
+
+Not released on npm; 1.12.2 contains it.
 
 - Events tracked in the moment after `init()`, or queued before the script loaded, now reach the browser pixels too, once and with the event id of the server copy. Before, only DATALYR received them, so ad platforms' browser pixels can show more events. The automatic page view was not affected. (#84)
 
