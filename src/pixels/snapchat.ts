@@ -34,7 +34,7 @@
  * - No personal data from the browser (no user_email / user_phone_number).
  * - Never next to another Snap Pixel install (theme code, GTM, a Shopify app),
  *   checked before loading and again before every send.
- * The shared cases: snapchat-parity.json (verbatim copy of the server's).
+ * The shared cases: tests/fixtures/snapchat-parity.json (verbatim copy of the server's).
  *
  * DELIVERED. Snap's script attaches `handleRequest` to the stub when it runs;
  * until then calls wait in `snaptr.queue` (sent if the script arrives; blocked,
