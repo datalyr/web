@@ -191,6 +191,8 @@ class Datalyr {
   private containerStarted = false;
   private containerGateReached = false;
   private containerReady?: Promise<void>;
+  // Pixel copies of events tracked before the container gate, in order (see forwardToPixels).
+  private earlyPixelEvents: Array<() => void> = [];
   // FIXED (ISSUE-01): Async initialization promise to prevent race conditions
   private initializationPromise: Promise<void> | null = null;
   // Early-call queue (see early-queue.ts): calls the page queued on the inline
@@ -593,6 +595,10 @@ class Datalyr {
         // container once consent resolves to allowed (containerGateReached).
         const containerReady = this.startContainer();
         this.containerGateReached = true;
+        // Not allowed or switched off: no container, so these go nowhere, as before.
+        const earlyPixelEvents = this.earlyPixelEvents;
+        this.earlyPixelEvents = [];
+        for (const forward of earlyPixelEvents) forward();
         if (!containerReady) this.confirmConsentTools(); // no config will come
         if (containerReady) {
           // fast_first_pageview (remembered from an earlier load): the page view
@@ -959,15 +965,7 @@ class Datalyr {
       // The landing page view of this page load: the first pageview any dl.js
       // install on the page tracks (a destination pixel sends only that one).
       const landing = eventName === 'pageview' && claimLandingPageView();
-      if (this.container) {
-        // What the server copy's event_data starts as (createEventPayload): super
-        // properties under the event's own. The destination pixels read value,
-        // currency and order ids from it, exactly as the server senders do.
-        const data = deepMerge({}, sendableProperties(at?.superProperties ?? this.superProperties), sanitizeEventData(properties));
-        void this.container.trackToPixels(eventName, sendableProperties(properties), eventId, { landing, data }).catch(() => {
-          this.log("Pixel forwarding failed; event was not retried to the pixel");
-        });
-      }
+      this.forwardToPixels(eventName, properties, eventId, landing, at?.superProperties ?? this.superProperties);
 
       // Call plugin handlers
       if (this.config.plugins) {
@@ -992,6 +990,36 @@ class Datalyr {
     } catch (error) {
       this.trackError(error as Error, { event: eventName });
     }
+  }
+
+  /**
+   * Send an event to the browser pixels. init() creates the container a moment
+   * after it returns (the stored identity is read first): an event tracked in that
+   * moment, or queued on the stub before the script loaded, waits for it. Both
+   * consents must allow it now and again when the container starts.
+   * Not waiting: an event init() sends to the pixels itself right after (the
+   * automatic page view, the Checkout Champ purchase), or they would count two.
+   */
+  private forwardToPixels(eventName: string, properties: EventProperties, eventId: string,
+    landing: boolean, superProperties: Record<string, any>): void {
+    const waits = !this.container && !this.containerGateReached && this.config.enableContainer !== false
+      && this.config.privacyMode !== 'strict' && this.consentAllowsMarketing(false)
+      && !(eventName === 'pageview' && this.config.trackPageViews)
+      && !(eventName === 'purchase' && this.config.platform === 'checkoutchamp')
+      && !eventName.startsWith('$') && this.earlyPixelEvents.length < MAX_EARLY_CALLS;
+    if (!this.container && !waits) return;
+    // What the server copy's event_data starts as (createEventPayload): super
+    // properties under the event's own. The destination pixels read value,
+    // currency and order ids from it, exactly as the server senders do.
+    const data = deepMerge({}, sendableProperties(superProperties), sanitizeEventData(properties));
+    const own = sendableProperties(properties);
+    const forward = () => {
+      void this.container?.trackToPixels(eventName, own, eventId, { landing, data }).catch(() => {
+        this.log("Pixel forwarding failed; event was not retried to the pixel");
+      });
+    };
+    if (waits) this.earlyPixelEvents.push(forward);
+    else forward();
   }
 
   /**
@@ -1473,6 +1501,7 @@ class Datalyr {
       }, () => `anon_${generateUUID()}`);
     }
     this.identity.reset();
+    this.earlyPixelEvents = []; // the pixels start with the next user's id
     // The storage key is derived from the visitor id, which just changed. Without a new key
     // the next user's email would be stored under the old one and be unreadable on the next page.
     if (typeof crypto !== 'undefined' && crypto.subtle) {
@@ -1842,6 +1871,7 @@ class Datalyr {
     // prevent them from being initialized on the next page load. NOTE: an
     // already-injected pixel global (fbq/gtag/ttq) keeps running in the page — we
     // can't fully unload a third-party script mid-session; full removal is on reload.
+    if (!this.consentAllowsMarketing(false)) this.earlyPixelEvents = [];
     if (!this.consentAllowsMarketing(false) && this.container) {
       this.container.cleanupAllIframes();
       this.container = undefined;
@@ -2862,6 +2892,7 @@ class Datalyr {
     if (this.heldCalls.some((call) => call.landing)) this.initialPageViewSent = false;
     this.heldCalls = [];
     this.heldLanding = null;
+    this.earlyPixelEvents = [];
   }
 
   /**
@@ -4009,6 +4040,7 @@ class Datalyr {
     this.containerStarted = false;
     this.containerGateReached = false;
     this.containerReady = undefined;
+    this.earlyPixelEvents = [];
     this.autoIdentify = undefined;
     this.lastSpaPath = null;
     this.initialPageViewReady = false;
