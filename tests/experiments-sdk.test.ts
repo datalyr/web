@@ -136,6 +136,35 @@ describe('experiments and page signals in the SDK', () => {
       expect(reads()).toBe(asked);
     });
 
+  test('strict mode in the second answer: no version is sent', async () => {
+    history.replaceState(null, '', '/?dl_exp=hero.b');
+    await start({});
+    const answer = global.fetch as jest.Mock;
+    const before = answer.getMockImplementation()!;
+    answer.mockImplementation(async (url: string) => (String(url).includes('/container-scripts')
+      ? { ok: true, status: 200, json: async () => ({ scripts: [], pixels: {}, config: { ...ON, privacyMode: 'strict' } }) } : before(url)));
+    await askedAgain();
+    expect(reads()).toBe(2);
+    expect(views()).toEqual([]);
+    expect(storage.get(EXPERIMENTS_KEY, null)).toBeNull();
+  });
+
+  test('a logout before the config answered: the version is not given to the next visitor', async () => {
+    create(ON);
+    instance.experiment('price', 'a');
+    instance.reset();
+    await instance.ready();
+    await settle();
+    expect(views()).toEqual([]);
+  });
+
+  test('the same version named on every render is held once while a banner is open', async () => {
+    (window as any).OptanonActiveGroups = ',C0001,';
+    await start({ ...ON, consent_tools: true });
+    for (let i = 0; i < 150; i++) instance.experiment('hero', 'b');
+    expect(instance.heldCalls.filter((call: any) => call.method === 'viewExperiment')).toHaveLength(1);
+  });
+
   test('a page that names no version asks only once', async () => {
     await start();
     await askedAgain();
@@ -300,6 +329,18 @@ describe('experiments and page signals in the SDK', () => {
     await settle();
     window.dispatchEvent(new Event('pagehide'));
     expect(summaries()).toEqual([expect.objectContaining({ path: '/signup', nav: 'route' })]);
+  });
+
+  test('page signals: started late, on another page than the one opened, is not the landing view', async () => {
+    Object.defineProperty(performance, 'getEntriesByType', { configurable: true, value: (type: string) => (type === 'navigation' ? [{ name: 'https://shop.example/opened' }] : []) });
+    try {
+      history.replaceState(null, '', '/checkout');
+      await start(ON);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(summaries()).toEqual([expect.objectContaining({ path: '/checkout', nav: 'route' })]);
+    } finally {
+      delete (performance as any).getEntriesByType;
+    }
   });
 
   test('page signals: one summary with this visitor and session, not an event', async () => {

@@ -35,7 +35,7 @@ import { shopifyCartId } from './shopify-cart';
 import { appClickSignalsEnabled, collectClickSignals, fetchIpV4Token, ipEchoUrl, IP_ECHO_TIMEOUT_MS } from './click-signals';
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replaySampleHit, replayTrackPayload } from './replay-loader';
-import { PageSignals, SIGNALS_SAMPLE_SALT, type SignalIds } from './page-signals';
+import { openedPath, PageSignals, SIGNALS_SAMPLE_SALT, type SignalIds } from './page-signals';
 import { EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_READ_AGAIN_MS, EXPERIMENTS_KEY, MAX_EXPERIMENTS, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
 import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, isHandoffSourceApp } from './in-app-handoff';
 import {
@@ -234,7 +234,7 @@ class Datalyr {
   // From here on a page view is not the one that was opened: the address changed, tracking
   // was refused, or the visitor was not in the sample. Its load times are never sent.
   private routed = false;
-  private landingPath = ''; // the path at init
+  private landingPath = ''; // the path the browser opened
   private hiddenAt = Infinity; // when the page was first hidden, for browsers that keep no record of it
   // experiment_tracking (remote switch): null until this page's config has answered (experiments.ts).
   private experimentsOn: boolean | null = null;
@@ -414,7 +414,7 @@ class Datalyr {
     this.queue = new EventQueue(this.config);
     // Read now: a router or another script may take the parameter out of the address.
     this.pendingExperiments = pageExperimentViews();
-    this.landingPath = window.location.pathname;
+    this.landingPath = openedPath();
     this.hiddenAt = document.visibilityState === 'hidden' ? 0 : Infinity;
     this.fingerprint = new FingerprintCollector({
       privacyMode: this.config.privacyMode,
@@ -1567,6 +1567,7 @@ class Datalyr {
     storage.remove('dl_last_touch');
     this.pendingAttribution = null;
     this.shownExperiments = []; // shown to the previous visitor
+    this.pendingExperiments = [];
     this.attribution?.forgetSeenTwclid();
     this.session.createNewSession();
     this.syncReplay();
@@ -2373,16 +2374,14 @@ class Datalyr {
   }
 
   private sawExperiment(view: ExperimentView | null): void {
-    if (!view) this.log('Experiment ignored: the name or the version is not valid');
-    else if (this.experimentsOn) {
-      const shown = this.shownExperiments;
-      if (shown.length < MAX_EXPERIMENTS && !shown.some(([experiment]) => experiment === view[0])) shown.push(view);
-      this.viewExperiment(...view);
-    }
-    else if (this.experimentsOn === null && this.pendingExperiments.length < MAX_EARLY_CALLS) {
-      this.pendingExperiments.push(view);
-      this.startExperiments();
-    }
+    if (!view) return this.log('Experiment ignored: the name or the version is not valid');
+    if (this.experimentsOn === false) return;
+    // Once per page: a call that is repeated on every render must not fill the list of held calls.
+    const list = this.experimentsOn ? this.shownExperiments : this.pendingExperiments;
+    if (list.length >= MAX_EXPERIMENTS || list.some(([experiment]) => experiment === view[0])) return;
+    list.push(view);
+    if (this.experimentsOn) this.viewExperiment(...view);
+    else this.startExperiments();
   }
 
   /**
@@ -2395,8 +2394,10 @@ class Datalyr {
     if ((this.experimentsOn !== null && !this.experimentsAgain) || !this.initialized || !this.initialPageViewReady) return;
     if (!this.shouldTrack() && !this.heldForAnswer('analytics')) return; // a later grant may still allow it
     this.experimentsAgain = false;
-    // Strict mode can come from the dashboard, in the same config as the switch.
-    this.experimentsOn ??= this.config.privacyMode === 'strict' ? false : switchAnswer(remote, 'experiment_tracking');
+    // Strict mode can come from the dashboard, in the same config as the switch, also in the second one.
+    const settings = { ...this.config };
+    applyRemoteConfig(settings, remote, this.explicitConfigKeys);
+    this.experimentsOn ??= settings.privacyMode === 'strict' ? false : switchAnswer(remote, 'experiment_tracking');
     if (this.experimentsOn === null) {
       const container = this.container;
       if (!container || this.experimentsAsked || !(this.pendingExperiments.length || pageExperimentViews().length)) return;

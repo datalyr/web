@@ -1,7 +1,7 @@
 /**
  * Page signals (remote config key `page_signals`): how fast a page was and what the visitor
  * did on it, as ONE small summary per page view, sent when the visitor leaves or hides the
- * page. Not an event: it goes to the replay endpoint and is never billed.
+ * page. Not an event: it goes to the replay endpoint.
  *
  *   lcp, fcp  ms until the largest / first content was shown (the page the visitor opened only)
  *   inp       ms, the slowest reaction to a tap, click or key
@@ -25,7 +25,8 @@ export const SIGNAL_RAGE_RADIUS_PX = 30;
 export const SIGNAL_DEAD_WAIT_MS = 2500;
 export const SIGNAL_DEAD_REACT_MS = 100;
 
-const ANSWERED_BY_BROWSER = 'a, input, select, textarea, label, video, audio, [contenteditable]';
+const LABELLED = 'input, select, textarea, button';
+const ANSWERED_BY_BROWSER = 'a, input, select, textarea, video, audio, [contenteditable]';
 
 export const SIGNALS_SAMPLE_SALT = 'signals:';
 const MAX_SENDS = 10;
@@ -76,6 +77,15 @@ const now = (): number => performance.now();
 const tapCount = (): number => (performance as any).interactionCount || 0;
 const whole = (n: number | null): number | null => (n === null ? null : Math.round(n));
 
+/** The path the browser opened: a router may have moved on before the SDK started. */
+export function openedPath(): string {
+  try {
+    return new URL(performance.getEntriesByType('navigation')[0].name).pathname;
+  } catch {
+    return window.location.pathname;
+  }
+}
+
 export class PageSignals {
   private view!: View;
   private last: View | null = null; // over, waiting for its late entries
@@ -111,6 +121,7 @@ export class PageSignals {
       this.newView(!this.ctx.routed);
 
       this.on(document, 'click', (e) => this.click(e as MouseEvent));
+      this.on(document, 'submit', () => this.settleAll()); // the next page may take its time
       this.on(window, 'scroll', () => { this.reacted(true); this.measureSoon(MEASURE_MS); });
       // Text was selected. A plain click moves the caret, which is the same event and no answer.
       this.on(document, 'selectionchange', () => { if (document.getSelection()?.isCollapsed === false) this.reacted(true); });
@@ -238,6 +249,9 @@ export class PageSignals {
   }
 
   private click(event: MouseEvent): void {
+    const target = event.target as Element | null;
+    // The browser clicks a label's field as well, at the same place: that second click counts.
+    if (target?.closest?.('label') && !target.closest(LABELLED)) return;
     const at = Date.now();
     const { clientX: x, clientY: y } = event;
     const last = this.lastClick;
@@ -248,9 +262,9 @@ export class PageSignals {
       this.view.rage++;
       return;
     }
-    const target = event.target as Element | null;
     // Not counted: what the browser itself answers without a change to the page, and a component whose inside is not watched.
-    if (!target?.closest || target.closest(ANSWERED_BY_BROWSER) || target.shadowRoot || typeof MutationObserver === 'undefined') return;
+    if (!target?.closest || target.closest(ANSWERED_BY_BROWSER) || typeof MutationObserver === 'undefined'
+      || event.composedPath?.().some((part) => (part as Element).shadowRoot)) return;
     // Dead: nothing on the page changed, scrolled or was selected. The page is watched only while a click waits.
     // Clicks wait equally long, so the first one waiting is the one whose time is up.
     this.pending.push({ at, timer: setTimeout(() => {

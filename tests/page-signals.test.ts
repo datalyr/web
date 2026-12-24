@@ -272,12 +272,31 @@ test('rage and dead clicks', async () => {
 test('not dead: a form field, a label, a player, editable text, and a component with an inside of its own', () => {
   start();
   const box = document.querySelector('#box')!;
-  box.innerHTML = '<select></select><textarea></textarea><label><b>x</b></label><video></video><p contenteditable>x</p><x-card></x-card>';
-  box.querySelector('x-card')!.attachShadow({ mode: 'open' }).innerHTML = '<button>x</button>';
-  ['select', 'textarea', 'label b', 'video', 'p', 'x-card'].forEach((part, i) => {
+  box.innerHTML = '<select></select><textarea></textarea><label><b>x</b></label><video></video><p contenteditable>x</p><x-card><span>Buy</span></x-card>';
+  box.querySelector('x-card')!.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+  ['select', 'textarea', 'label b', 'video', 'p', 'x-card', 'x-card span'].forEach((part, i) => {
     click(`#box ${part}`, i * 100, 0);
     pass(SIGNAL_DEAD_WAIT_MS + 1);
   });
+  show('hidden');
+  expect(sent()[0]).toMatchObject({ dead: 0 });
+});
+
+test('a click on a label is one click, not also the one the browser makes on its field', () => {
+  start();
+  document.querySelector('#box')!.innerHTML = '<label><b>x</b><input type="checkbox"></label>';
+  click('#box b'); // jsdom clicks the checkbox as well, as browsers do
+  click('#box b');
+  show('hidden');
+  expect(sent()[0]).toMatchObject({ rage: 0, dead: 0 });
+});
+
+test('a button that sends a form is not dead while the next page loads', () => {
+  start();
+  document.querySelector('#box')!.innerHTML = '<form><button>x</button></form>';
+  document.querySelector('form')!.addEventListener('submit', (event) => event.preventDefault());
+  click('#box button');
+  pass(SIGNAL_DEAD_WAIT_MS + 1);
   show('hidden');
   expect(sent()[0]).toMatchObject({ dead: 0 });
 });
