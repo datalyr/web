@@ -1370,8 +1370,10 @@ export class ContainerManager {
 
       // An fbq the page made itself is left alone.
       if (this.tracksSpa?.()) {
-        if (createsFbq) takeOverMetaPageViews((window as any).fbq);
-        (window as any).fbq[SPA_STATE]?.own.push(pixelId);
+        try {
+          if (createsFbq) takeOverMetaPageViews((window as any).fbq);
+          (window as any).fbq[SPA_STATE]?.own.push(pixelId);
+        } catch { /* a locked fbq: the pixel still starts, Meta keeps its own page views */ }
       }
 
       // Turn off Meta's automatic event detection (button clicks, page
