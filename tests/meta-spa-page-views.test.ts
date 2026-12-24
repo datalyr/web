@@ -36,13 +36,25 @@ describe('Meta page views on a single-page site', () => {
   const originalFetch = global.fetch;
   let instance: any;
   let startedAt: string;
+  const pushState = window.history.pushState;
 
-  /** Stands in for fbevents.js: takes over fbq and knows these pixels. Returns the calls it gets. */
+  /**
+   * Stands in for fbevents.js: takes over fbq, knows these pixels and, unless
+   * disablePushState is true, sends each a PageView when the address changes.
+   * Returns the calls it gets.
+   */
   function metaScriptLoads(pixels: Array<Record<string, unknown>>): jest.Mock {
     const callMethod = jest.fn();
     const fbq = (window as any).fbq;
     fbq.callMethod = callMethod;
     fbq.getState = () => ({ pixels });
+    if (fbq.disablePushState !== true) {
+      const before = window.history.pushState;
+      window.history.pushState = function (...args) {
+        before.apply(window.history, args);
+        pixels.forEach((pixel) => callMethod('trackSingle', pixel.id, 'PageView'));
+      };
+    }
     return callMethod;
   }
 
@@ -73,6 +85,7 @@ describe('Meta page views on a single-page site', () => {
     instance?.destroy();
     instance = undefined;
     global.fetch = originalFetch;
+    window.history.pushState = pushState;
     window.history.replaceState({}, '', startedAt);
     document.head.innerHTML = '';
     delete (window as any).fbq;
@@ -92,6 +105,9 @@ describe('Meta page views on a single-page site', () => {
     window.history.replaceState({}, '', '/second'); // a router's repeat of the same address
     await settle();
     expect(pageViews(calls)).toEqual([OURS]);
+    window.history.pushState({}, '', '/third');
+    await settle();
+    expect(pageViews(calls)).toEqual([OURS, OURS]); // the first page's was sent before Meta's script loaded
   });
 
   test("a pixel the site adds to the same fbq keeps its page views, one marked trackSingleOnly stays out", async () => {
