@@ -94,6 +94,19 @@ describe('experiments and page signals in the SDK', () => {
       expect(events.filter((e) => e.event_name === 'pageview')).toHaveLength(1);
     });
 
+  test.each([['with the switches', ON], ['without switches', {}]])('strict mode from the dashboard, %s: no version is sent, stored or asked for again', async (_label, remote) => {
+    history.replaceState(null, '', '/?dl_exp=hero.b');
+    await start({ ...remote, privacyMode: 'strict' });
+    instance.experiment('price', 'a');
+    await askedAgain();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(views()).toEqual([]);
+    expect(summaries()).toEqual([]);
+    expect(storage.get(EXPERIMENTS_KEY, null)).toBeNull();
+    expect(reads()).toBe(1);
+    expect(events.filter((e) => e.event_name === 'pageview')).toHaveLength(1);
+  });
+
   const reads = (): number => (global.fetch as jest.Mock).mock.calls.filter((c) => String(c[0]).includes('/container-scripts')).length;
   const askedAgain = async (): Promise<void> => { await new Promise((resolve) => setTimeout(resolve, EXPERIMENTS_ASK_AGAIN_MS + 50)); await settle(); };
 

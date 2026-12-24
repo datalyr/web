@@ -2387,7 +2387,7 @@ class Datalyr {
 
   /**
    * After the first page view: send the versions seen so far when the config says "on", forget
-   * them when it says "off". An answer without any switch says neither (the server had not
+   * them when it says "off" or in strict mode. An answer without any switch says neither (the server had not
    * read them yet): nothing is sent, and a page that names a version asks once more, so that
    * its visitor is not missing from the test's results. After a refusal, a later yes sends them.
    */
@@ -2395,7 +2395,8 @@ class Datalyr {
     if ((this.experimentsOn !== null && !this.experimentsAgain) || !this.initialized || !this.initialPageViewReady) return;
     if (!this.shouldTrack() && !this.heldForAnswer('analytics')) return; // a later grant may still allow it
     this.experimentsAgain = false;
-    this.experimentsOn ??= switchAnswer(remote, 'experiment_tracking');
+    // Strict mode can come from the dashboard, in the same config as the switch.
+    this.experimentsOn ??= this.config.privacyMode === 'strict' ? false : switchAnswer(remote, 'experiment_tracking');
     if (this.experimentsOn === null) {
       const container = this.container;
       if (!container || this.experimentsAsked || !(this.pendingExperiments.length || pageExperimentViews().length)) return;

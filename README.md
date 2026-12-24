@@ -99,7 +99,7 @@ When `experiment_tracking` is turned on for your workspace, the SDK records whic
 - in the page: `<meta name="datalyr-experiment" content="hero.b">`
 - in code: `datalyr.experiment('hero', 'b')`
 
-The experiment has up to 64 and the version up to 32 letters, digits, `-` and `_`; upper and lower case are the same. Each visitor counts once per experiment, with the first version seen. The record is kept in `localStorage` (`dl_dl_experiments`) and follows consent like any event.
+The experiment has up to 64 and the version up to 32 letters, digits, `-` and `_`; upper and lower case are the same. Each visitor counts once per experiment, with the first version seen. The record is kept in `localStorage` (`dl_dl_experiments`) and follows consent like any event. Off in strict privacy mode.
 
 ### Page signals
 
