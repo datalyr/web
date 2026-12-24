@@ -76,7 +76,20 @@ When the SDK starts it takes the queued calls and makes them after `init()`: con
 
 ### Consent banners
 
-When `consent_tools` is turned on for your workspace, the SDK reads the visitor's choice from OneTrust, Cookiebot, Usercentrics, CookieYes, Didomi or Google consent mode on the page and follows it like a `setConsent()` call: no analytics consent, no events; no marketing consent, no ad pixels. Order, per purpose: your own `setConsent()` call first, then Shopify's Customer Privacy, then the banner; with none of these, tracking is allowed. The banner's answer is kept in memory only. An ad pixel that is not allowed yet is not loaded and its events wait (up to 25 per destination, 30 minutes) until the visitor accepts. If a supported banner is on the page but has not answered yet, ad pixels and custom scripts wait until it answers (after 30 minutes the waiting events are dropped, the pixels stay off). A banner that says no before the visitor has chosen, or a Google consent mode `default` of `denied`, means the visitor has not answered yet: events (at most 100 calls) and ad pixels wait in memory and nothing already stored is erased. When the visitor accepts, the waiting calls are sent once, in order, with their original time and page; on a refusal, or when the page is left, they are dropped. A refusal (now or saved from an earlier visit) erases what was stored. A Google `update` to `denied` is a refusal when it arrives on the page or follows a grant; one that was already there when the script started only stops sending. The switch is remembered in the browser for 7 days, in case a later config answer carries no switches at all; an answer with other switches but not this one turns it off. Google consent mode settings for a region only (`region: [...]`) are ignored, since the SDK does not know the visitor's country. OneTrust sites that use only legacy numeric or custom group ids (no `C0002` / `C0004`) are read as no answer; call `setConsent()` from your OneTrust callback instead.
+When `consent_tools` is turned on for your workspace, the SDK reads the visitor's choice from OneTrust, Cookiebot, Usercentrics, CookieYes, Didomi or Google consent mode, and follows it like a `setConsent()` call.
+
+- **Who decides.** Per purpose: your own `setConsent()` call first, then Shopify's Customer Privacy, then the banner. With none of these, tracking is allowed. The banner's answer is kept in memory only.
+- **The banner has not reported anything yet** (still loading, or a tool that reports nothing before a choice). Ad pixels and custom scripts wait. Events are sent.
+- **The banner says no, but the visitor has not chosen yet.** Events (at most 100 calls), ad pixels and custom scripts wait in memory, and nothing already stored is erased. A Google consent mode `default` of `denied` counts as this. So does an `update` to `denied` that was already there when the script started, unless a grant came before it.
+- **Accepted.** The waiting calls are sent once, in order, with their original time and page.
+- **Refused**, now or on an earlier visit. Without analytics consent no events are sent, the waiting calls are dropped and what was stored is erased. Without marketing consent no ad pixel or custom script loads.
+- **Page left without an answer.** The waiting calls are dropped.
+
+Events for an ad pixel wait at most 30 minutes, 25 per destination; the rest are dropped. The pixel itself stays off until the visitor accepts.
+
+Two limits: Google consent mode settings for a region only (`region: [...]`) are ignored, because the SDK does not know the visitor's country. OneTrust sites that use only numeric or custom group ids (none like `C0001` or `C0002`) are read as if there were no OneTrust banner: call `setConsent()` from your OneTrust callback there.
+
+The switch is remembered in the browser for 7 days, in case a later config answer carries no switches at all. An answer with other switches but not this one turns it off.
 
 ## Check it works
 
