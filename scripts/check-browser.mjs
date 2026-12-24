@@ -143,6 +143,8 @@ await check('the first version of a test, and one summary when the page is left'
   await context.addInitScript((local) => {
     // Summaries leave out automated browsers, and go to this machine here.
     Object.defineProperty(Navigator.prototype, 'webdriver', { configurable: true, get: () => false });
+    const agent = navigator.userAgent.replace('HeadlessChrome', 'Chrome');
+    Object.defineProperty(Navigator.prototype, 'userAgent', { configurable: true, get: () => agent });
     const beacon = Navigator.prototype.sendBeacon;
     Navigator.prototype.sendBeacon = function (url, body) { return beacon.call(this, String(url).replace('https://replay.datalyr.com/', local), body); };
   }, config.endpoint);

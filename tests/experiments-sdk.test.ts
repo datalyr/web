@@ -51,7 +51,7 @@ describe('experiments and page signals in the SDK', () => {
     instance?.destroy();
     instance = undefined;
     global.fetch = originalFetch;
-    for (const key of ['OneTrust', 'OnetrustActiveGroups', 'datalyr']) delete (window as any)[key];
+    for (const key of ['OptanonActiveGroups', 'datalyr']) delete (window as any)[key];
     delete (navigator as any).webdriver;
     document.head.innerHTML = '';
     localStorage.clear();
@@ -105,8 +105,8 @@ describe('experiments and page signals in the SDK', () => {
     instance.experiment('bad name', 'x');
     expect(views()).toEqual([
       { experiment: 'hero', variant: 'b', source: 'link' },
-      { experiment: 'quiz', variant: 'long', source: 'call' },
       { experiment: 'price', variant: 'low', source: 'tag' },
+      { experiment: 'quiz', variant: 'long', source: 'call' },
     ]);
     expect(events[0].event_name).toBe('pageview');
   });
@@ -152,13 +152,13 @@ describe('experiments and page signals in the SDK', () => {
   });
 
   test('a call made while a consent banner is unanswered waits for the yes', async () => {
-    (window as any).OneTrust = { IsAlertBoxClosed: () => false, OnConsentChanged: () => undefined };
-    (window as any).OnetrustActiveGroups = ',C0001,';
+    (window as any).OptanonActiveGroups = ',C0001,';
     await start({ ...ON, consent_tools: true });
     instance.experiment('hero', 'b');
     expect(views()).toEqual([]);
     expect(instance.signals).toBeNull();
-    instance.setConsent({ analytics: true, marketing: true });
+    (window as any).OptanonActiveGroups = ',C0001,C0002,C0004,';
+    window.dispatchEvent(new Event('OneTrustGroupsUpdated'));
     await settle();
     expect(views()).toEqual([{ experiment: 'hero', variant: 'b', source: 'call' }]);
     expect(instance.signals).not.toBeNull();
