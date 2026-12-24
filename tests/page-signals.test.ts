@@ -162,6 +162,27 @@ test('a browser with its own record is believed over the script', () => {
   expect(sent()[0]).toMatchObject({ lcp: 1200, vis: 2000 });
 });
 
+test('a prerendered page is measured from when it is shown; one never shown sends nothing', () => {
+  (document as any).prerendering = true;
+  visibility = 'hidden';
+  const signals = start({ hiddenAt: 0 });
+  window.dispatchEvent(new Event('pagehide'));
+  signals.routeChanged();
+  expect(sent()).toHaveLength(0);
+  pass(8000);
+  delete (document as any).prerendering;
+  visibility = 'visible';
+  entries = {
+    navigation: [{ activationStart: 10_000 }],
+    'visibility-state': [{ name: 'hidden', startTime: 0 }, { name: 'visible', startTime: 10_000 }],
+    'largest-contentful-paint': [{ startTime: 10_300 }],
+  };
+  document.dispatchEvent(new Event('prerenderingchange'));
+  pass(1000);
+  show('hidden');
+  expect(sent()).toEqual([expect.objectContaining({ nav: 'load', lcp: 300, vis: 1000 })]);
+});
+
 test('nothing thrown while sending reaches the page', () => {
   const before = global.fetch;
   global.fetch = (() => undefined) as any; // wrapped by the site

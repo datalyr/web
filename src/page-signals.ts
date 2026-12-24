@@ -93,6 +93,11 @@ export class PageSignals {
 
   start(): void {
     try {
+      // Loaded ahead of a visit that may never come: the page view starts when it is shown.
+      if ((document as any).prerendering) {
+        this.on(document, 'prerenderingchange', () => { this.stop(); this.start(); });
+        return;
+      }
       const entries = (type: string): any[] => performance.getEntriesByType?.(type) ?? [];
       this.types = typeof PerformanceObserver === 'undefined' ? [] : PerformanceObserver.supportedEntryTypes ?? [];
       this.activation = entries('navigation')[0]?.activationStart || 0;

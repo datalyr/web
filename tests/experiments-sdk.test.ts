@@ -51,7 +51,7 @@ describe('experiments and page signals in the SDK', () => {
     instance?.destroy();
     instance = undefined;
     global.fetch = originalFetch;
-    for (const key of ['OptanonActiveGroups', 'datalyr']) delete (window as any)[key];
+    for (const key of ['OptanonActiveGroups', 'Shopify', 'datalyr']) delete (window as any)[key];
     delete (navigator as any).webdriver;
     document.head.innerHTML = '';
     document.cookie = 'OptanonAlertBoxClosed=; max-age=0; path=/';
@@ -215,6 +215,16 @@ describe('experiments and page signals in the SDK', () => {
     expect(views()).toHaveLength(2);
   });
 
+  test('named while refused, or queued when the refusal came: sent after the yes, once', async () => {
+    await start(ON);
+    instance.experiment('early', 'a');
+    instance.setConsent({ analytics: false, marketing: true });
+    instance.experiment('late', 'b');
+    events.length = 0; // the refusal emptied the queue
+    instance.setConsent({ analytics: true, marketing: true });
+    expect(views()).toEqual([{ experiment: 'early', variant: 'a', source: 'call' }, { experiment: 'late', variant: 'b', source: 'call' }]);
+  });
+
   test('a tag the router adds after the route change is still read', async () => {
     await start(ON);
     history.pushState(null, '', '/offer');
@@ -245,6 +255,20 @@ describe('experiments and page signals in the SDK', () => {
     await settle();
     window.dispatchEvent(new Event('pagehide'));
     expect(summaries()).toEqual([expect.objectContaining({ nav: 'load' })]);
+  });
+
+  test.each([['', 'load'], ['no', 'route']])('page signals: a Shopify banner with the decision %p, then a yes: nav %s', async (decision, nav) => {
+    let allowed = false;
+    (window as any).Shopify = { customerPrivacy: {
+      analyticsProcessingAllowed: () => allowed, marketingAllowed: () => true, currentVisitorConsent: () => ({ analytics: allowed ? 'yes' : decision }),
+    } };
+    await start(ON);
+    expect(instance.signals).toBeNull();
+    allowed = true;
+    document.dispatchEvent(new Event('visitorConsentCollected'));
+    await settle();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toEqual([expect.objectContaining({ nav })]);
   });
 
   test('page signals: a visitor outside the sample leaves nothing to the next one', async () => {

@@ -36,7 +36,7 @@ import { appClickSignalsEnabled, collectClickSignals, fetchIpV4Token, ipEchoUrl,
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replaySampleHit, replayTrackPayload } from './replay-loader';
 import { PageSignals, SIGNALS_SAMPLE_SALT, type SignalIds } from './page-signals';
-import { EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_READ_AGAIN_MS, EXPERIMENTS_KEY, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
+import { EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_READ_AGAIN_MS, EXPERIMENTS_KEY, MAX_EXPERIMENTS, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
 import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, isHandoffSourceApp } from './in-app-handoff';
 import {
   generateUUID,
@@ -240,6 +240,8 @@ class Datalyr {
   private experimentsOn: boolean | null = null;
   private experimentsAsked = false;
   private experimentsAgain = false; // refused after the answer: read once more after a later yes
+  // Versions this page showed, for a yes after a refusal. Memory only.
+  private shownExperiments: ExperimentView[] = [];
   // Versions seen before that answer. Memory only.
   private pendingExperiments: ExperimentView[] = [];
 
@@ -1563,6 +1565,7 @@ class Datalyr {
     storage.remove('dl_first_touch');
     storage.remove('dl_last_touch');
     this.pendingAttribution = null;
+    this.shownExperiments = []; // shown to the previous visitor
     this.attribution?.forgetSeenTwclid();
     this.session.createNewSession();
     this.syncReplay();
@@ -2370,7 +2373,11 @@ class Datalyr {
 
   private sawExperiment(view: ExperimentView | null): void {
     if (!view) this.log('Experiment ignored: the name or the version is not valid');
-    else if (this.experimentsOn) this.viewExperiment(...view);
+    else if (this.experimentsOn) {
+      const shown = this.shownExperiments;
+      if (shown.length < MAX_EXPERIMENTS && !shown.some(([experiment]) => experiment === view[0])) shown.push(view);
+      this.viewExperiment(...view);
+    }
     else if (this.experimentsOn === null && this.pendingExperiments.length < MAX_EARLY_CALLS) {
       this.pendingExperiments.push(view);
       this.startExperiments();
@@ -2404,7 +2411,8 @@ class Datalyr {
       }, EXPERIMENTS_ASK_AGAIN_MS);
       return;
     }
-    const seen = this.pendingExperiments;
+    const seen = [...this.shownExperiments, ...this.pendingExperiments];
+    this.shownExperiments = [];
     this.pendingExperiments = [];
     if (!this.experimentsOn) return;
     seen.forEach((view) => this.sawExperiment(view));
@@ -2466,10 +2474,17 @@ class Datalyr {
     this.signals.start();
   }
 
-  /** A real no: not a question still open, nor a store's consent API that has not loaded yet. */
+  /** A real no: not a question still open, here or in a store's own banner or consent API that is still loading. */
   private trackingRefused(): boolean {
-    return !this.shouldTrack() && !this.heldForAnswer('analytics')
-      && (this.shopifyAnalyticsConsent() !== false || !!this.getShopifyCustomerPrivacy());
+    if (this.shouldTrack() || this.heldForAnswer('analytics')) return false;
+    if (this.optedOut || this.consent?.analytics === false || this.shopifyAnalyticsConsent() !== false) return true;
+    try {
+      const store = this.getShopifyCustomerPrivacy();
+      // https://shopify.dev/docs/api/customer-privacy: '' = the visitor has not decided.
+      return !!store && store.currentVisitorConsent?.()?.analytics !== '';
+    } catch {
+      return true;
+    }
   }
 
   /**
@@ -3036,10 +3051,7 @@ class Datalyr {
     this.queue.clearOffline();
     // A later yes on this page still gets its own page view, as before.
     if (this.heldCalls.some((call) => call.landing)) this.initialPageViewSent = false;
-    // The versions this page showed are sent after a later yes too, the page's own again.
-    this.heldCalls.forEach(({ method, args }) => {
-      if (method === 'viewExperiment') this.pendingExperiments.push(args as ExperimentView);
-    });
+    // The versions this page showed are sent after a later yes (startExperiments).
     this.experimentsAgain = this.experimentsOn !== null;
     storage.remove(EXPERIMENTS_KEY);
     this.heldCalls = [];
@@ -4121,10 +4133,11 @@ class Datalyr {
     this.signals?.stop();
     this.signals = null;
     this.signalsRate = 0;
-    this.routed = false;
+    this.routed = true; // a later init() on this page is not its landing
     this.experimentsOn = null;
     this.experimentsAsked = false;
     this.experimentsAgain = false;
+    this.shownExperiments = [];
     this.pendingExperiments = [];
     this.session?.onSessionChange(null);
     if (this.inAppHandoffTimer) {
