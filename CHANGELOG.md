@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.12.1
 
-- Events tracked in the moment after `init()`, or queued before the script loaded, now reach the browser pixels too, once and with the event id of the server copy. Before, only DATALYR received them, so ad platforms' browser pixels can show more events. The automatic page view was not affected.
+- Events tracked in the moment after `init()`, or queued before the script loaded, now reach the browser pixels too, once and with the event id of the server copy. Before, only DATALYR received them, so ad platforms' browser pixels can show more events. The automatic page view was not affected. (#84)
 
 ## 1.12.0
 
