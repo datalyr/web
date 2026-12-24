@@ -184,9 +184,10 @@ describe('experiments and page signals in the SDK', () => {
   test.each([
     ['setConsent()', () => instance.setConsent({ analytics: false, marketing: false }), () => instance.setConsent({ analytics: true, marketing: true })],
     ['optOut()', () => instance.optOut(), () => instance.optIn()],
-  ])('a known visitor refuses with %s and logs out: a yes of the next one does not send the version', async (_label, refuse, accept) => {
+  ])('a visitor known from an earlier page refuses with %s and logs out: a yes of the next one does not send the version', async (_label, refuse, accept) => {
+    storage.set('dl_user_id', 'user_a'); // from an earlier page: no identify() on this one
     create(ON);
-    instance.identify('user_a');
+    expect(instance.identity.getUserId()).toBe('user_a');
     instance.experiment('price', 'a');
     refuse();
     expect(instance.identity.getUserId()).toBeFalsy();
