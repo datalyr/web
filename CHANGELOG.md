@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Meta's pixel counts a page opened without a page load (single-page sites) once. Before, Meta's script added a page view of its own to DATALYR's, so expect fewer Meta page views on such sites. Other Meta pixels of the site keep getting theirs. Nothing changes with `trackSPA: false`, or where the page itself loads Meta's script first.
+- Meta's pixel counts a page opened without a page load (single-page sites) once. Before, Meta's script added a page view of its own to DATALYR's, so expect fewer Meta page views on such sites. Other Meta pixels of the site keep getting theirs, unless the site switched Meta's own page views off (`fbq.disablePushState`). Nothing changes with `trackSPA: false`, or where the page itself loads Meta's script first.
 
 ## 1.12.1
 

@@ -229,22 +229,46 @@ function fbqHasPixel(fbq: any, pixelId: string): boolean {
 /**
  * fbevents sends a PageView of its own, to every pixel on window.fbq, when the
  * address changes without a page load. Where the SDK sends one for each such
- * change it switches that off (disablePushState) on the fbq it created, and keeps
- * the ids of its own pixels here. The other pixels on that fbq (the site's own
- * tag, added later) still get theirs: see sendOtherMetaPageViews.
+ * change it switches that off (disablePushState) on the fbq it created. The other
+ * pixels on that fbq (the site's own tag, added later) still get theirs: see
+ * sendOtherMetaPageViews. Kept on fbq: two SDK instances can share it.
  */
-const OWN_SPA_PIXELS = '__dl_spa_pixels';
+const SPA_STATE = '__dl_spa';
+interface MetaSpaState {
+  /** Pixels DATALYR sends page views to itself. */
+  own: string[];
+  /** The address the other pixels got their last page view for. */
+  href: string;
+  /** The site switched Meta's own page views off itself. */
+  offBySite: boolean;
+}
+
+/** Switch Meta's own page views off on an fbq the SDK created. */
+function takeOverMetaPageViews(fbq: any): void {
+  const state: MetaSpaState = { own: [], href: window.location.href, offBySite: false };
+  // Read by fbevents at the pixel's first event. The setter: a site that sets it
+  // sends its page views itself, so the SDK adds none for its pixels.
+  Object.defineProperty(fbq, 'disablePushState', {
+    configurable: true,
+    enumerable: true,
+    get: () => true,
+    set: (value: unknown) => { state.offBySite = value === true; },
+  });
+  fbq[SPA_STATE] = state;
+}
 
 /** The address changed: the PageView fbevents would have sent to the site's other pixels. */
 export function sendOtherMetaPageViews(): void {
   try {
     const fbq = (window as any).fbq;
-    const own = fbq?.[OWN_SPA_PIXELS];
-    if (!Array.isArray(own)) return;
+    const state: MetaSpaState | undefined = fbq?.[SPA_STATE];
+    if (!state || state.href === window.location.href) return; // another instance was first
+    state.href = window.location.href;
+    if (state.offBySite) return;
     const others = new Set<string>();
     for (const pixel of fbqLoadedPixels(fbq) || []) {
       const id = String(pixel.id);
-      if (!own.includes(id) && pixel.trackSingleOnly !== true) others.add(id);
+      if (!state.own.includes(id) && pixel.trackSingleOnly !== true) others.add(id);
     }
     others.forEach((id) => asOwnMetaCall(() => fbq('trackSingle', id, 'PageView')));
   } catch { /* never in the page's way */ }
@@ -1344,14 +1368,10 @@ export class ContainerManager {
         s.parentNode.insertBefore(t, s);
       })(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
 
+      // An fbq the page made itself is left alone.
       if (this.tracksSpa?.()) {
-        const fbq = (window as any).fbq;
-        // Read by fbevents at the pixel's first event. An fbq the page made is left alone.
-        if (createsFbq) {
-          fbq.disablePushState = true;
-          fbq[OWN_SPA_PIXELS] = [];
-        }
-        if (Array.isArray(fbq[OWN_SPA_PIXELS])) fbq[OWN_SPA_PIXELS].push(pixelId);
+        if (createsFbq) takeOverMetaPageViews((window as any).fbq);
+        (window as any).fbq[SPA_STATE]?.own.push(pixelId);
       }
 
       // Turn off Meta's automatic event detection (button clicks, page

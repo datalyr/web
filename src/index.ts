@@ -850,7 +850,7 @@ class Datalyr {
       onSendLog: (destination, kind, n) => this.sendLog?.count(destination, kind, n),
       // browser_bot_drop: pixels load but send no page view or event for a dropped bot.
       droppedBot: () => this.botDrop && isAutomatedBrowser(),
-      tracksSpa: () => !!this.originalPushState,
+      tracksSpa: () => !!this.config.trackSPA,
       // consent_tools: each destination's rule (consent_rules) against the effective consent. Off = always met.
       // A supported banner on the page that has not answered yet: marketing is
       // not met until it answers (bounded by the poll cap). Includes custom scripts.

@@ -112,6 +112,31 @@ describe('Meta page views on a single-page site', () => {
     document.cookie = '__dl_opt_out=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
   });
 
+  test('two DATALYR instances on one page: the other pixel still gets one', async () => {
+    await boot();
+    const second: any = loadSdk().createDatalyrInstance();
+    second.init({ ...baseConfig, workspaceId: 'ws-meta-spa-2' });
+    await settle();
+    const calls = metaScriptLoads([{ id: OURS }, { id: THEIRS }]);
+    window.history.pushState({}, '', '/second');
+    await settle();
+    expect(pageViews(calls).filter((id) => id === THEIRS)).toEqual([THEIRS]);
+    window.history.pushState({}, '', '/third');
+    await settle();
+    expect(pageViews(calls).filter((id) => id === THEIRS)).toEqual([THEIRS, THEIRS]);
+    second.destroy();
+  });
+
+  test("a site that switched Meta's own page views off gets none added", async () => {
+    await boot();
+    (window as any).fbq.disablePushState = true; // the site's own tag, on the fbq DATALYR created
+    expect((window as any).fbq.disablePushState).toBe(true);
+    const calls = metaScriptLoads([{ id: OURS }, { id: THEIRS }]);
+    window.history.pushState({}, '', '/second');
+    await settle();
+    expect(pageViews(calls)).toEqual([OURS]);
+  });
+
   test('trackSPA: false leaves Meta to it', async () => {
     await boot({ trackSPA: false });
     expect((window as any).fbq.disablePushState).toBeUndefined();
