@@ -244,6 +244,8 @@ class Datalyr {
   private shownExperiments: ExperimentView[] = [];
   // Versions seen before that answer. Memory only.
   private pendingExperiments: ExperimentView[] = [];
+  // identify() was called for this visitor, also when consent holds or drops the call.
+  private identifyCalled = false;
 
   constructor() {
     // Opt-out check moved to init() after cookies configured
@@ -1230,6 +1232,7 @@ class Datalyr {
       console.warn('[Datalyr] identify() called without userId');
       return;
     }
+    if (!this.callAt?.ids) this.identifyCalled = true;
     if (!this.allowCall('identifyAs', [userId, traits, kind])) return;
     const identifiedAt = this.callAt ? new Date(this.callAt.time).toISOString() : null;
     const before = this.callAt?.ids;
@@ -1528,7 +1531,8 @@ class Datalyr {
       }, () => `anon_${generateUUID()}`);
     }
     // A site may call reset() on every load of a visitor who is not logged in: still the same person.
-    if (this.identity.getIdentityFields().user_id) this.pendingExperiments = [];
+    if (this.identifyCalled || this.identity.getUserId() || this.identity.hasUnloadedUser()) this.pendingExperiments = [];
+    this.identifyCalled = false;
     this.identity.reset();
     this.earlyPixelEvents = []; // the pixels start with the next user's id
     // The storage key is derived from the visitor id, which just changed. Without a new key
@@ -4144,6 +4148,7 @@ class Datalyr {
     this.experimentsAgain = false;
     this.shownExperiments = [];
     this.pendingExperiments = [];
+    this.identifyCalled = false;
     this.session?.onSessionChange(null);
     if (this.inAppHandoffTimer) {
       clearInterval(this.inAppHandoffTimer);

@@ -159,6 +159,25 @@ describe('experiments and page signals in the SDK', () => {
     expect(views()).toEqual([]);
   });
 
+  test.each([['identify() waits for consent', false], ['the stored user is not read yet', true]])('a logout while %s: the version is dropped', async (_label, stored) => {
+    let allowed = false;
+    (window as any).Shopify = { customerPrivacy: {
+      analyticsProcessingAllowed: () => allowed, marketingAllowed: () => allowed, currentVisitorConsent: () => ({ analytics: allowed ? 'yes' : '' }),
+    } };
+    create(ON);
+    if (stored) instance.identity.hasUnloadedUser = () => true; // an email id that is not decrypted yet
+    else instance.identify('user_a');
+    instance.experiment('price', 'a');
+    expect(instance.identity.getUserId()).toBeFalsy();
+    instance.reset();
+    expect(instance.pendingExperiments).toEqual([]);
+    allowed = true;
+    document.dispatchEvent(new Event('visitorConsentCollected'));
+    await instance.ready();
+    await settle();
+    expect(views()).toEqual([]);
+  });
+
   test('reset() for a visitor who was not logged in keeps the version', async () => {
     create(ON);
     instance.experiment('price', 'a');
