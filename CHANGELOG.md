@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Events tracked in the moment after `init()`, or queued before the script loaded, now reach the browser pixels too, once and with the event id of the server copy. Before, only DATALYR received them, so ad platforms' browser pixels can show more events. The automatic page view was not affected.
+
 ## 1.12.0
 
 Fixes for reliability, and for the source a visitor came from. No public method or option was removed. Four groups change numbers in reports (the visitor's source, sessions, country domains, emails as user ids); they are named first.
