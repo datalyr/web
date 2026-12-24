@@ -1,11 +1,11 @@
 /**
- * experiment_tracking and page_signals in the SDK. Page signals: only when the config says so.
- * Versions: only when the page names one, and the config does not say off. $experiment_viewed once per visitor per experiment, the first version only; consent as
+ * experiment_tracking and page_signals in the SDK: both off unless the config says on.
+ * $experiment_viewed once per visitor per experiment, the first version only; consent as
  * for page views.
  */
 export {}; // module scope
 
-import { experimentView, isFirstVersion, MAX_EXPERIMENTS, EXPERIMENTS_KEY } from '../src/experiments';
+import { experimentView, isFirstVersion, MAX_EXPERIMENTS, EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY } from '../src/experiments';
 import { storage } from '../src/storage';
 
 type SdkModule = typeof import('../src/index');
@@ -93,18 +93,39 @@ describe('experiments and page signals in the SDK', () => {
       expect(events.filter((e) => e.event_name === 'pageview')).toHaveLength(1);
     });
 
-  test.each([['no config', undefined, {}], ['a config without switches', { autoIdentify: false }, {}], ['no container', undefined, { enableContainer: false }]])(
-    'switches not known (%s): the version the page names is sent, page signals are not', async (_label, remote, options) => {
+  const reads = (): number => (global.fetch as jest.Mock).mock.calls.filter((c) => String(c[0]).includes('/container-scripts')).length;
+  const askedAgain = async (): Promise<void> => { await new Promise((resolve) => setTimeout(resolve, EXPERIMENTS_ASK_AGAIN_MS + 50)); await settle(); };
+
+  test('the first config came without switches: asked once more, and sent only then', async () => {
+    history.replaceState(null, '', '/?dl_exp=hero.b');
+    await start({ autoIdentify: false });
+    expect(views()).toEqual([]);
+    const answer = global.fetch as jest.Mock;
+    const before = answer.getMockImplementation()!;
+    answer.mockImplementation(async (url: string) => (String(url).includes('/container-scripts')
+      ? { ok: true, status: 200, json: async () => ({ scripts: [], pixels: {}, config: ON }) } : before(url)));
+    await askedAgain();
+    expect(views()).toEqual([{ experiment: 'hero', variant: 'b', source: 'link' }]);
+    expect(reads()).toBe(2);
+    expect(instance.signals).toBeNull(); // the second answer changes nothing else
+  });
+
+  test.each([['no config', undefined, {}, 2], ['no switches', { autoIdentify: false }, {}, 2], ['no container', undefined, { enableContainer: false }, 0]])(
+    'never answered (%s): nothing is sent, and it is asked at most twice', async (_label, remote, options, asked) => {
       history.replaceState(null, '', '/?dl_exp=hero.b');
       await start(remote as any, options);
-      expect(events.map((e) => e.event_name)).toEqual(['pageview', '$experiment_viewed']);
-      window.dispatchEvent(new Event('pagehide'));
-      expect(summaries()).toEqual([]);
+      await askedAgain();
+      instance.experiment('price', 'a');
+      await askedAgain();
+      expect(events.map((e) => e.event_name)).toEqual(['pageview']);
+      expect(storage.get(EXPERIMENTS_KEY, null)).toBeNull();
+      expect(reads()).toBe(asked);
     });
 
-  test('a page that names no version sends only its page view', async () => {
+  test('a page that names no version asks only once', async () => {
     await start();
-    expect(events.map((e) => e.event_name)).toEqual(['pageview']);
+    await askedAgain();
+    expect(reads()).toBe(1);
   });
 
   test('link, tag and call, after the first page view, each experiment once', async () => {

@@ -1,5 +1,5 @@
 /**
- * Experiment versions (switched off by the remote config, `experiment_tracking`): which version of a page a
+ * Experiment versions (remote config key `experiment_tracking`): which version of a page a
  * visitor saw FIRST. The page names it in one of three ways, whatever tool runs the test:
  *   - `?dl_exp=<experiment>.<variant>` on the link;
  *   - `<meta name="datalyr-experiment" content="<experiment>.<variant>">`;
@@ -11,6 +11,8 @@ import { storage } from './storage';
 export const EXPERIMENT_PARAM = 'dl_exp';
 export const EXPERIMENTS_KEY = 'dl_experiments';
 export const MAX_EXPERIMENTS = 50;
+/** The second question, when the first config came without any switch. */
+export const EXPERIMENTS_ASK_AGAIN_MS = 1500;
 
 export type ExperimentSource = 'link' | 'tag' | 'call';
 export type ExperimentView = [experiment: string, variant: string, source: ExperimentSource];

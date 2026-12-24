@@ -93,7 +93,7 @@ The switch is remembered in the browser for 7 days, in case a later config answe
 
 ### A/B tests
 
-The SDK can record which version of a page each visitor saw first, whatever tool runs the test. Name the experiment and the version in one of three ways:
+When `experiment_tracking` is turned on for your workspace, the SDK records which version of a page each visitor saw first, whatever tool runs the test. Name the experiment and the version in one of three ways:
 
 - on the link: `https://example.com/offer?dl_exp=hero.b`
 - in the page: `<meta name="datalyr-experiment" content="hero.b">`

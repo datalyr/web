@@ -36,7 +36,7 @@ import { appClickSignalsEnabled, collectClickSignals, fetchIpV4Token, ipEchoUrl,
 import { readShopifyProductView, readShopifySearch, shopifyPixelWillRun } from './shopify-product-view';
 import { ReplayLoader, REPLAY_ENDPOINT, replayMode, replayAttribution, replaySampleHit, replayTrackPayload } from './replay-loader';
 import { PageSignals, SIGNALS_SAMPLE_SALT } from './page-signals';
-import { EXPERIMENTS_KEY, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
+import { EXPERIMENTS_ASK_AGAIN_MS, EXPERIMENTS_KEY, experimentView, isFirstVersion, pageExperimentViews, type ExperimentSource, type ExperimentView } from './experiments';
 import { IN_APP_HANDOFF_PARAM, IN_APP_HANDOFF_REFRESH_MS, encodeInAppHandoff, isHandoffSourceApp } from './in-app-handoff';
 import {
   generateUUID,
@@ -234,6 +234,7 @@ class Datalyr {
   private routed = false; // the address changed since the page loaded (handleSpaNavigation)
   // experiment_tracking (remote switch): null until this page's config has answered (experiments.ts).
   private experimentsOn: boolean | null = null;
+  private experimentsAsked = false;
   // Versions seen before that answer. Memory only.
   private pendingExperiments: ExperimentView[] = [];
 
@@ -2364,15 +2365,27 @@ class Datalyr {
   }
 
   /**
-   * After the first page view, when the config has answered or none will come: send the
-   * versions seen so far, or forget them. Only a config that says "off" is off. An answer
-   * without any switch (the server had not read them yet) is not: the page named the version,
-   * and a visitor left out here would be missing from the test's results.
+   * After the first page view: send the versions seen so far when the config says "on", forget
+   * them when it says "off". An answer without any switch says neither (the server had not
+   * read them yet): nothing is sent, and a page that names a version asks once more, so that
+   * its visitor is not missing from the test's results.
    */
-  private startExperiments(): void {
+  private startExperiments(remote = this.container?.getRemoteConfig()): void {
     if (this.experimentsOn !== null || !this.initialized || !this.initialPageViewReady) return;
     if (!this.shouldTrack() && !this.heldForAnswer('analytics')) return; // a later grant may still allow it
-    this.experimentsOn = switchAnswer(this.container?.getRemoteConfig(), 'experiment_tracking') !== false;
+    this.experimentsOn = switchAnswer(remote, 'experiment_tracking');
+    if (this.experimentsOn === null) {
+      const container = this.container;
+      if (!container || this.experimentsAsked || !(this.pendingExperiments.length || pageExperimentViews().length)) return;
+      this.experimentsAsked = true;
+      setTimeout(() => {
+        if (this.container !== container || !this.shouldTrack()) return;
+        container.readRemoteConfigAgain().then((again) => {
+          if (this.container === container) this.startExperiments(again);
+        }).catch(() => undefined);
+      }, EXPERIMENTS_ASK_AGAIN_MS);
+      return;
+    }
     const seen = this.pendingExperiments;
     this.pendingExperiments = [];
     if (!this.experimentsOn) return;
@@ -4062,6 +4075,7 @@ class Datalyr {
     this.signalsRate = 0;
     this.routed = false;
     this.experimentsOn = null;
+    this.experimentsAsked = false;
     this.pendingExperiments = [];
     this.session?.onSessionChange(null);
     if (this.inAppHandoffTimer) {
