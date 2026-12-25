@@ -381,6 +381,23 @@ describe('experiments and page signals in the SDK', () => {
     expect(summaries()).toEqual([expect.objectContaining({ path: '/signup', nav: 'route' })]);
   });
 
+  test('page signals with trackSPA: false: only the pages the site reports with page()', async () => {
+    history.replaceState(null, '', '/account/7');
+    await start(ON, { trackSPA: false, trackPageViews: false });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toEqual([]);
+    history.pushState(null, '', '/pricing');
+    instance.page();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toEqual([expect.objectContaining({ path: '/pricing', nav: 'route' })]);
+    history.pushState(null, '', '/account/7');
+    instance.signals.routeChanged();
+    history.pushState(null, '', '/pricing'); // back, and not reported again
+    instance.signals.routeChanged();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(summaries()).toHaveLength(1);
+  });
+
   test('page signals: started late, on another page than the one opened, is not the landing view', async () => {
     Object.defineProperty(performance, 'getEntriesByType', { configurable: true, value: (type: string) => (type === 'navigation' ? [{ name: 'https://shop.example/opened' }] : []) });
     try {

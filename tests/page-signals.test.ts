@@ -241,6 +241,76 @@ test('the script started after a route change: no load times for this view', () 
   expect(sent()[0]).toMatchObject({ nav: 'route', lcp: null });
 });
 
+describe('a site that reports its pages itself', () => {
+  let reported: string;
+  const go = (path: string, tell: boolean): void => {
+    history.pushState(null, '', path);
+    if (!tell) return;
+    reported = path;
+    running!.routeChanged();
+  };
+  const begin = (path = '/pricing'): void => {
+    reported = path;
+    start({ reported: () => location.pathname === reported });
+  };
+  afterEach(() => { delete (window as any).navigation; });
+
+  const browser = (): EventTarget => Object.assign(new EventTarget(), { currentEntry: {} });
+  test.each([
+    ['the browser tells', browser()], ['looked at every second', undefined],
+    ['an element is called navigation', document.createElement('nav')], ['a variable is', { items: [] }],
+  ])('a page it does not report counts for no page (%s)', (_label, navigation: any) => {
+    const api = !!navigation?.currentEntry;
+    (window as any).navigation = navigation;
+    begin();
+    pass(3000);
+    go('/account/7', false);
+    if (api) navigation.dispatchEvent(new Event('currententrychange'));
+    else pass(1000);
+    click('#box', 300, 300);
+    pass(60000);
+    window.dispatchEvent(new ErrorEvent('error', { message: 'x' }));
+    show('hidden');
+    show('visible');
+    expect(sent()).toEqual([expect.objectContaining({ path: '/pricing', dead: 0, err: 0, vis: api ? 5000 : 6000 })]);
+    go('/docs', true);
+    pass(2000);
+    show('hidden');
+    expect(sent().slice(1)).toEqual([expect.objectContaining({ path: '/docs', nav: 'route', vis: 2000 })]);
+  });
+
+  test('a page reported a moment after the address changed is measured from its start', () => {
+    const navigation = browser();
+    (window as any).navigation = navigation;
+    begin();
+    go('/docs', false);
+    navigation.dispatchEvent(new Event('currententrychange'));
+    pass(500);
+    reported = '/docs';
+    running!.routeChanged();
+    pass(1500);
+    show('hidden');
+    expect(sent().map((s) => [s.path, s.vis])).toEqual([['/pricing', 2000], ['/docs', 2000]]);
+  });
+
+  test('an idle tab does not read the session', () => {
+    const ids = jest.fn((): [string, string] => ['anon_1', 'sess_1']);
+    start({ reported: () => true, ids });
+    ids.mockClear();
+    pass(3600000);
+    expect(ids).not.toHaveBeenCalled();
+  });
+
+  test('nothing is sent for a page that is never reported, and stop() ends the watching', () => {
+    begin('/other');
+    pass(5000);
+    show('hidden');
+    expect(sent()).toEqual([]);
+    running!.stop();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
 test('rage and dead clicks', async () => {
   start();
   click('#box'); click('#box', 20, 20); click('#box'); click('#box'); // the 3rd and 4th

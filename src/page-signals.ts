@@ -47,12 +47,15 @@ export interface SignalsContext {
   hiddenAt: number;
   /** Consent, read again at every send. */
   allowed(): boolean;
+  /** Only for a site that reports its pages itself (trackSPA: false): was the page in the address reported? */
+  reported?(): boolean;
 }
 
 interface View {
   id: string;
   ids: SignalIds | null; // whose view it is, whatever happens after
   path: string;
+  unreported: boolean; // not a page the site reports: never sent
   start: number; // performance.now() clock
   at: number; // the same moment, epoch ms: one value for every send of this view
   load: boolean;
@@ -131,6 +134,18 @@ export class PageSignals {
       this.on(document, 'visibilitychange', () => (document.visibilityState === 'hidden' ? this.leave() : this.back()));
       this.on(window, 'pagehide', () => this.leave());
       this.on(window, 'pageshow', () => this.back());
+      if (this.ctx.reported) {
+        // The site may leave for a page it does not report: nobody tells the SDK, and that page is not measured.
+        // Only the path is compared: reading the ids would keep a session alive in an idle tab.
+        const moved = (): void => { if (this.path() !== this.view.path) this.routeChanged(); };
+        const { navigation } = window as any;
+        // currentEntry: a page can have an element or a variable of the same name.
+        if (navigation?.currentEntry && navigation.addEventListener) this.on(navigation, 'currententrychange', moved);
+        else {
+          const timer = setInterval(moved, 1000);
+          this.removers.push(() => clearInterval(timer));
+        }
+      }
 
       this.observe('largest-contentful-paint', (e) => {
         const view = this.viewAt(e);
@@ -157,7 +172,11 @@ export class PageSignals {
   routeChanged(): void {
     try {
       const { view } = this;
-      if (!view || (this.path() === view.path && this.ctx.ids()?.[0] === view.ids?.[0])) return;
+      if (!view) return;
+      if (this.path() === view.path && this.ctx.ids()?.[0] === view.ids?.[0]) {
+        if (view.unreported) view.unreported = this.unreported();
+        return;
+      }
       this.flush();
       if (!this.sent) {
         this.close();
@@ -182,6 +201,10 @@ export class PageSignals {
     this.last = null;
   }
 
+  private unreported(): boolean {
+    return this.ctx.reported?.() === false;
+  }
+
   private newView(load: boolean): void {
     this.settleAll();
     if (this.measureTimer) clearTimeout(this.measureTimer); // it would measure the new page where the old one was scrolled to
@@ -189,7 +212,7 @@ export class PageSignals {
     const start = load ? this.activation : now();
     const hidden = document.visibilityState === 'hidden';
     this.view = {
-      id: generateUUID(), ids: this.ctx.ids(), path: this.path(), start, at: Math.round(Date.now() - now() + start), load, lcp: null, fcp: null,
+      id: generateUUID(), ids: this.ctx.ids(), path: this.path(), unreported: this.unreported(), start, at: Math.round(Date.now() - now() + start), load, lcp: null, fcp: null,
       cls: this.types.includes('layout-shift') ? 0 : null, shift: { sum: 0, first: 0, last: 0 },
       taps: [], tapsBefore: load ? 0 : tapCount(), tapsAfter: null,
       visible: 0, since: hidden ? null : this.hiddenAt === Infinity ? start : now(),
@@ -365,7 +388,7 @@ export class PageSignals {
 
   private post(view: View): void {
     const { ctx } = this;
-    if (!view.ids || view.n >= MAX_SENDS || !ctx.allowed()) return;
+    if (!view.ids || view.unreported || view.n >= MAX_SENDS || !ctx.allowed()) return;
     // The slowest interaction, leaving one out for every 50.
     const tap = view.taps[Math.min(view.taps.length - 1, Math.floor(((view.tapsAfter ?? tapCount()) - view.tapsBefore) / 50))];
     const body = JSON.stringify({
