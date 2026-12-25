@@ -235,6 +235,7 @@ class Datalyr {
   // was refused, or the visitor was not in the sample. Its load times are never sent.
   private routed = false;
   private landingPath = ''; // the path the browser opened
+  private reportedPath: string | null = null; // of the last page view, for page signals
   private hiddenAt = Infinity; // when the page was first hidden, for browsers that keep no record of it
   // experiment_tracking (remote switch): null until this page's config has answered (experiments.ts).
   private experimentsOn: boolean | null = null;
@@ -417,6 +418,7 @@ class Datalyr {
     // Read now: a router or another script may take the parameter out of the address.
     this.pendingExperiments = pageExperimentViews();
     this.landingPath = openedPath();
+    this.reportedPath = this.config.trackPageViews ? window.location.pathname : null;
     this.hiddenAt = document.visibilityState === 'hidden' ? 0 : Infinity;
     this.fingerprint = new FingerprintCollector({
       privacyMode: this.config.privacyMode,
@@ -1385,6 +1387,7 @@ class Datalyr {
       console.warn('[Datalyr] SDK not initialized. Call init() first.');
       return;
     }
+    if (!this.callAt) this.reportedPath = window.location.pathname;
     if (!this.allowCall('page', [properties])) return;
     const at = this.callAt;
     if (!at) this.signals?.routeChanged(); // also a route the site reports itself (trackSPA: false)
@@ -2480,6 +2483,7 @@ class Datalyr {
       routed: this.routed || window.location.pathname !== this.landingPath,
       hiddenAt: this.hiddenAt,
       allowed,
+      ...(this.config.trackSPA === false ? { reported: () => this.reportedPath === window.location.pathname } : {}),
     });
     this.signals.start();
   }

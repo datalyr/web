@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.1
+
+### Fixed
+- Page signals on a site that reports its pages itself (`trackSPA: false`): a page the site does not report is not measured, and its time, clicks and errors no longer count for the page before it. (#PR)
+
 ## 1.13.0
 
 Two new features. Both are off until DATALYR turns them on for a workspace; until then nothing is recorded or measured. (#86)
