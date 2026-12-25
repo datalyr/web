@@ -2483,7 +2483,10 @@ class Datalyr {
       routed: this.routed || window.location.pathname !== this.landingPath,
       hiddenAt: this.hiddenAt,
       allowed,
-      ...(this.config.trackSPA === false ? { reported: () => this.reportedPath === window.location.pathname } : {}),
+      ...(this.config.trackSPA === false ? { reported: () => {
+        if (this.reportedPath !== window.location.pathname) this.reportedPath = null; // coming back to it needs a new report
+        return this.reportedPath !== null;
+      } } : {}),
     });
     this.signals.start();
   }

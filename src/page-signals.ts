@@ -136,10 +136,13 @@ export class PageSignals {
       this.on(window, 'pageshow', () => this.back());
       if (this.ctx.reported) {
         // The site may leave for a page it does not report: nobody tells the SDK, and that page is not measured.
+        // Only the path is compared: reading the ids would keep a session alive in an idle tab.
+        const moved = (): void => { if (this.path() !== this.view.path) this.routeChanged(); };
         const { navigation } = window as any;
-        if (navigation) this.on(navigation, 'currententrychange', () => this.routeChanged());
+        // currentEntry: a page can have an element or a variable of the same name.
+        if (navigation?.currentEntry && navigation.addEventListener) this.on(navigation, 'currententrychange', moved);
         else {
-          const timer = setInterval(() => this.routeChanged(), 1000);
+          const timer = setInterval(moved, 1000);
           this.removers.push(() => clearInterval(timer));
         }
       }

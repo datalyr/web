@@ -255,9 +255,13 @@ describe('a site that reports its pages itself', () => {
   };
   afterEach(() => { delete (window as any).navigation; });
 
-  test.each([['the browser tells', true], ['looked at every second', false]])('a page it does not report counts for no page (%s)', (_label, api) => {
-    const navigation = new EventTarget();
-    if (api) (window as any).navigation = navigation;
+  const browser = (): EventTarget => Object.assign(new EventTarget(), { currentEntry: {} });
+  test.each([
+    ['the browser tells', browser()], ['looked at every second', undefined],
+    ['an element is called navigation', document.createElement('nav')], ['a variable is', { items: [] }],
+  ])('a page it does not report counts for no page (%s)', (_label, navigation: any) => {
+    const api = !!navigation?.currentEntry;
+    (window as any).navigation = navigation;
     begin();
     pass(3000);
     go('/account/7', false);
@@ -276,7 +280,7 @@ describe('a site that reports its pages itself', () => {
   });
 
   test('a page reported a moment after the address changed is measured from its start', () => {
-    const navigation = new EventTarget();
+    const navigation = browser();
     (window as any).navigation = navigation;
     begin();
     go('/docs', false);
@@ -287,6 +291,14 @@ describe('a site that reports its pages itself', () => {
     pass(1500);
     show('hidden');
     expect(sent().map((s) => [s.path, s.vis])).toEqual([['/pricing', 2000], ['/docs', 2000]]);
+  });
+
+  test('an idle tab does not read the session', () => {
+    const ids = jest.fn((): [string, string] => ['anon_1', 'sess_1']);
+    start({ reported: () => true, ids });
+    ids.mockClear();
+    pass(3600000);
+    expect(ids).not.toHaveBeenCalled();
   });
 
   test('nothing is sent for a page that is never reported, and stop() ends the watching', () => {
