@@ -3,7 +3,7 @@
 ## 1.13.1
 
 ### Fixed
-- Page signals on a site that reports its pages itself (`trackSPA: false`): a page the site does not report is not measured, and its time, clicks and errors no longer count for the page before it. (#PR)
+- Page signals on a site that reports its pages itself (`trackSPA: false`): a page the site does not report is not measured, and its time, clicks and errors no longer count for the page before it. (#89)
 
 ## 1.13.0
 
