@@ -711,6 +711,11 @@ export class ContainerManager {
     }
   }
 
+  /** The config of a second read. Starts and changes nothing here. */
+  async readRemoteConfigAgain(): Promise<SdkRemoteConfig | undefined> {
+    return this.disposed ? undefined : (await this.readConfiguration())?.config;
+  }
+
   /**
    * The SDK runtime config delivered by /container-scripts, or undefined if the
    * response omitted it. The SDK merges this under explicit init() options.

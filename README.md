@@ -68,7 +68,7 @@ The script tag loads with `defer`, so code that runs earlier finds no `window.da
 
 ```html
 <script>
-!function(w){if(w.datalyr)return;var d=w.datalyr={__dl_stub:1,q:[]};["init","track","page","identify","alias","group","screen","setConsent","optOut","optIn","reset","setSuperProperties","unsetSuperProperty","trackAppDownloadClick","flush"].forEach(function(n){d[n]=function(){if(!(d.q.length>=100))d.q.push([n].concat([].slice.call(arguments)))}})}(window);
+!function(w){if(w.datalyr)return;var d=w.datalyr={__dl_stub:1,q:[]};["init","track","page","identify","alias","group","screen","setConsent","optOut","optIn","reset","setSuperProperties","unsetSuperProperty","trackAppDownloadClick","experiment","flush"].forEach(function(n){d[n]=function(){if(!(d.q.length>=100))d.q.push([n].concat([].slice.call(arguments)))}})}(window);
 </script>
 ```
 
@@ -90,6 +90,20 @@ Events for an ad pixel wait at most 30 minutes, 25 per destination; the rest are
 Two limits: Google consent mode settings for a region only (`region: [...]`) are ignored, because the SDK does not know the visitor's country. OneTrust sites that use only numeric or custom group ids (none like `C0001` or `C0002`) are read as if there were no OneTrust banner: call `setConsent()` from your OneTrust callback there.
 
 The switch is remembered in the browser for 7 days, in case a later config answer carries no switches at all. An answer with other switches but not this one turns it off.
+
+### A/B tests
+
+When `experiment_tracking` is turned on for your workspace, the SDK records which version of a page each visitor saw first, whatever tool runs the test. Name the experiment and the version in one of three ways:
+
+- on the link: `https://example.com/offer?dl_exp=hero.b`
+- in the page: `<meta name="datalyr-experiment" content="hero.b">`
+- in code: `datalyr.experiment('hero', 'b')`
+
+The experiment has up to 64 and the version up to 32 letters, digits, `-` and `_`; upper and lower case are the same. Each visitor counts once per experiment, with the first version seen. The record is kept in `localStorage` (`dl_dl_experiments`) and follows consent like any event. Off in strict privacy mode.
+
+### Page signals
+
+When `page_signals` is turned on for your workspace, the SDK sends one small summary for each page a visitor opens, or moves to on a single-page site, when they leave or hide it. It carries the page's path, the visitor and session ids, and: loading speed (LCP, INP, CLS, first content), visible time, deepest scroll, and the number of rage clicks, dead clicks and script errors. It is not an event. A change of only the query or the `#` part is not a new page. A page that scrolls inside a box counts as fully seen. It follows the same consent as page views, and nothing a visitor types or reads is in it. A figure the browser cannot measure is left empty. A site with a Content Security Policy has to allow `https://replay.datalyr.com` in `connect-src`.
 
 ## Check it works
 

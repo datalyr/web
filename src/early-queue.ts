@@ -35,6 +35,7 @@ const REPLAYABLE_METHODS = new Set([
   'setSuperProperties',
   'unsetSuperProperty',
   'trackAppDownloadClick',
+  'experiment',
   'flush',
 ]);
 

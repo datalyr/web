@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.13.0
+
+Two new features. Both are off until DATALYR turns them on for a workspace; until then nothing is recorded or measured. (#86)
+
+- A/B test versions (remote config key `experiment_tracking`): the SDK sends `$experiment_viewed` once per visitor per experiment, with the first version seen, named by `?dl_exp=<experiment>.<version>` on the link, a `datalyr-experiment` meta tag, or the new method `datalyr.experiment(experiment, version)`. New `localStorage` key `dl_dl_experiments`. The stub for early calls has the new method too. When the config arrives without any switch, a page that names a version asks for it once more after 1.5 seconds; nothing is sent unless the answer is on. Off in strict privacy mode.
+- Page signals (remote config key `page_signals`): one summary per page view, sent when the visitor leaves or hides the page: LCP, INP, CLS, first content shown, visible time, deepest scroll, rage clicks, dead clicks and script errors. Not an event. A figure the browser cannot measure is `null`. Same consent as page views; off in strict privacy mode.
+
 ## 1.12.2
 
 - Meta's pixel counts a page opened without a page load (single-page sites) once. Before, Meta's script added a page view of its own to DATALYR's, so expect fewer Meta page views on such sites. Other Meta pixels of the site keep getting theirs, unless the site switched Meta's own page views off (`fbq.disablePushState`). Nothing changes with `trackSPA: false`, or where the page itself loads Meta's script first. (#87)
