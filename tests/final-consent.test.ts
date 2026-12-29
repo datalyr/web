@@ -705,4 +705,133 @@ describe('final consent record', () => {
     expect(requests).toHaveLength(0);
     expect(localStorage.getItem(JOURNEY)).toBeNull();
   });
+
+  describe('the 3 seconds after setConsent(no)', () => {
+    test('ads allowed after all, or a yes while Shopify has not answered: nothing is sent', async () => {
+      await open();
+      await instance.flush();
+      requests = [];
+      instance.setConsent({ analytics: false, marketing: false });
+      instance.setConsent({ analytics: false, marketing: true });
+      await setConsentWait();
+      expect(finals()).toHaveLength(0);
+      expect(waiting()).toBeNull();
+
+      instance.setConsent({ analytics: false, marketing: false });
+      shopify('', '');
+      instance.setConsent({ analytics: true, marketing: true });
+      await setConsentWait();
+      expect(finals()).toHaveLength(0);
+      expect(waiting()).toBeNull();
+    });
+
+    test('a fetch that throws, or returns nothing, does not reach the page', async () => {
+      const errors: unknown[] = [];
+      const onError = (event: ErrorEvent) => { errors.push(event.error); event.preventDefault(); };
+      window.addEventListener('error', onError);
+      try {
+        for (const broken of [() => { throw new Error('blocked'); }, () => undefined]) {
+          await open();
+          instance.track('signup');
+          await instance.flush();
+          global.fetch = broken as unknown as typeof fetch;
+          instance.setConsent({ analytics: false });
+          await setConsentWait();
+          expect(state().tries).toBe(1); // it did try
+          instance.setConsent({ analytics: true });
+        }
+      } finally {
+        window.removeEventListener('error', onError);
+      }
+      expect(errors).toEqual([]);
+    });
+
+    test('optOut() within them is sent at once', async () => {
+      await open();
+      await instance.flush();
+      instance.setConsent({ analytics: false, marketing: false });
+      instance.optOut();
+      await settle();
+      expect(finals()).toHaveLength(1);
+      await setConsentWait();
+      expect(finals()).toHaveLength(1);
+    });
+
+    test('several short pages in a row: still sent on the first one that stays open', async () => {
+      await open();
+      await instance.flush();
+      instance.setConsent({ analytics: false, marketing: false });
+      policy = ON;
+      for (let page = 0; page < 5; page++) await open();
+      expect(finals()).toHaveLength(0);
+      await setConsentWait();
+      expect(finals()).toHaveLength(1);
+    });
+  });
+
+  test('Shopify loads after the script on every page: one refusal stays one record', async () => {
+    policy = ON;
+    shopify('yes', 'yes');
+    await open();
+    await instance.flush();
+    shopify('no', 'no');
+    document.dispatchEvent(new Event('visitorConsentCollected'));
+    await settle();
+    expect(finals()).toHaveLength(1);
+    for (let page = 0; page < 3; page++) {
+      delete (window as any).Shopify;
+      global.fetch = jest.fn(() => new Promise(() => undefined)) as unknown as typeof fetch;
+      closePage();
+      instance = loadSdk().createDatalyrInstance();
+      instance.init(config);
+      shopify('no', 'no');
+      document.dispatchEvent(new Event('visitorConsentCollected'));
+      await settle();
+      expect(state().done).toBe(2);
+      await open();
+    }
+    expect(finals()).toHaveLength(1);
+  });
+
+  test('destroy() before the privacy answer: it does not switch another workspace on', async () => {
+    visitedBefore();
+    gpc(true);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    global.fetch = jest.fn(async (url: string, init: RequestInit) => {
+      if (String(url).includes('ws=ws-final-consent')) {
+        await held;
+        return { ok: true, status: 200, json: async () => ON };
+      }
+      if (String(url) === ENDPOINT) requests.push({ init, body: JSON.parse(String(init.body)) });
+      return ok();
+    }) as unknown as typeof fetch;
+    instance = loadSdk().createDatalyrInstance();
+    instance.init(config);
+    await settle();
+    instance.destroy();
+    instance.init({ ...config, workspaceId: 'ws-other' });
+    release();
+    await settle();
+    instance.optOut();
+    await settle();
+    expect(requests).toHaveLength(0);
+    expect(Object.keys(localStorage).filter((key) => key.includes('opt_out_record'))).toEqual([]);
+  });
+
+  test('a visitor Shopify has not asked yet: the switch leaves nothing in storage', async () => {
+    policy = ON;
+    shopify('', '');
+    await open();
+    expect(Object.keys(localStorage).filter((key) => key.includes('opt_out_record'))).toEqual([]);
+  });
+
+  test('a record too old to send is erased, also where the switch is not asked for any more', async () => {
+    const old = { event_id: 'old', event_data: { consent_detected: BOTH }, timestamp: new Date(Date.now() - 40 * 86_400_000).toISOString() };
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() - 40 * 86_400_000, asks: 0, done: 2, tries: 1, event: old }));
+    gpc(true);
+    await open();
+    expect(waiting()).toBeNull();
+    expect(requests).toHaveLength(0);
+  });
 });

@@ -19,7 +19,6 @@ export const FINAL_CONSENT_EVENT = '$consent_declined';
 const MAX_TRIES = 3;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SWITCH_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-const SET_CONSENT_WAIT_MS = 3000;
 
 /** Only what was refused, never a "yes". `source` is the kind of "no". */
 export interface Refusal {
@@ -41,7 +40,7 @@ interface FinalConsentEvent {
 
 /** One storage key per workspace, written only once the switch was seen on. */
 interface State {
-  /** When the config last said on, and how often a page asked again since without a send. */
+  /** When the config last said on, and how often a page asked again since without hearing "on". */
   on?: number;
   asks?: number;
   /**
@@ -60,9 +59,8 @@ interface State {
 export class FinalConsent {
   private readonly key: string;
   private tried?: string; // the event_id sent on this page
-  private timer?: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly ws: string, private readonly endpoint: () => string) {
+  constructor(private readonly ws: string) {
     this.key = 'dl_opt_out_record_' + ws;
   }
 
@@ -71,7 +69,7 @@ export class FinalConsent {
   }
 
   set(change: State): void {
-    const state = { ...this.get(), ...change };
+    const state = Object.assign(this.get(), change);
     if (state.on || state.done || state.event) storage.set(this.key, state);
     else storage.remove(this.key);
   }
@@ -101,11 +99,10 @@ export class FinalConsent {
 
   /** A record waits. One that may not be sent any more is erased. */
   waiting(): boolean {
-    const { event, tries } = this.get();
-    if (!event) return false;
-    const waits = tries! < MAX_TRIES && Date.now() - Date.parse(event.timestamp) < MAX_AGE_MS;
-    if (!waits) this.set({ event: undefined });
-    return waits;
+    const { event } = this.get();
+    if (event && Date.now() - Date.parse(event.timestamp) < MAX_AGE_MS) return true;
+    if (event) this.set({ event: undefined });
+    return false;
   }
 
   /** The visitor is tracked again: the next refusal is a new one. */
@@ -113,10 +110,14 @@ export class FinalConsent {
     if (this.get().done) this.set({ done: undefined, event: undefined });
   }
 
-  /** The config's answer about the switch. Off: a record still waiting is not sent any more. */
-  noteSwitch(on: boolean): void {
-    const { done, event } = this.get();
-    this.set(on ? { on: Date.now(), asks: 0 } : { on: 0, done: event ? undefined : done, event: undefined });
+  /**
+   * The answer about the switch. Off: a record still waiting is not sent any more. On is
+   * remembered from the config alone: the privacy answer also comes for a visitor who has
+   * not said yes yet, and nothing is stored for that visitor.
+   */
+  noteSwitch(on: boolean, inConfig?: boolean): void {
+    if (on) this.set(inConfig ? { on: Date.now(), asks: 0 } : { asks: 0 });
+    else storage.remove(this.key);
   }
 
   /** Worth asking for the switch: on in a config of the last 30 days, and not asked in vain too often. */
@@ -125,25 +126,14 @@ export class FinalConsent {
     return asks! < MAX_TRIES && Date.now() - on! < SWITCH_MAX_AGE_MS;
   }
 
-  /** Closed: what still waits is for the next page. */
-  stop(): void {
-    clearTimeout(this.timer);
-  }
-
   /** Sends the waiting record, once per page. */
-  send(waited?: boolean): void {
+  send(endpoint: string): void {
     const { event, tries } = this.get();
     if (!event || this.tried === event.event_id) return;
-    this.stop();
-    // Some sites say setConsent({ analytics: false }) on every page until their banner has loaded.
-    if (!waited && event.event_data.consent_detected.source === 'set_consent') {
-      this.timer = setTimeout(() => this.send(true), SET_CONSENT_WAIT_MS);
-      return;
-    }
     this.tried = event.event_id;
     // The last try leaves no record behind.
-    this.set({ asks: 0, tries: tries! + 1, event: tries! + 1 < MAX_TRIES ? event : undefined });
-    fetch(this.endpoint(), {
+    this.set({ tries: tries! + 1, event: tries! + 1 < MAX_TRIES ? event : undefined });
+    fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ events: [event] }),
@@ -151,12 +141,13 @@ export class FinalConsent {
       credentials: 'omit', // the server-set visitor cookie is neither read nor renewed
       referrerPolicy: 'origin', // ingest checks the origin; the page address stays here
     })
-      .then(({ ok, status }) => {
+      .then(({ status }) => {
         const now = this.get().event;
         // Same reading of a 4xx as the queue: 403, 408 and 429 mean "not now", the rest "never".
         // A newer refusal that has replaced this one meanwhile stays.
-        if (now && now.event_id === event.event_id
-          && (ok || (status >= 400 && status < 500 && ![403, 408, 429].includes(status)))) this.set({ event: undefined });
+        if (now && now.event_id === event.event_id && status < 500 && ![403, 408, 429].includes(status)) {
+          this.set({ event: undefined });
+        }
       })
       .catch(() => { /* not delivered: a later page tries again */ });
   }
