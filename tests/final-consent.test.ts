@@ -725,6 +725,18 @@ describe('final consent record', () => {
       expect(waiting()).toBeNull();
     });
 
+    test('optIn() and then setConsent(yes): nothing is sent', async () => {
+      await open();
+      await instance.flush();
+      requests = [];
+      instance.setConsent({ analytics: false, marketing: false });
+      instance.optIn();
+      instance.setConsent({ analytics: true, marketing: true });
+      await setConsentWait();
+      expect(finals()).toHaveLength(0);
+      expect(waiting()).toBeNull();
+    });
+
     test('a fetch that throws, or returns nothing, does not reach the page', async () => {
       const errors: unknown[] = [];
       const onError = (event: ErrorEvent) => { errors.push(event.error); event.preventDefault(); };

@@ -1876,7 +1876,7 @@ class Datalyr {
     this.syncInAppHandoff();
     this.syncReplay();
     this.startExperiments();
-    this.recordRefusal(true);
+    this.recordRefusal(this.shouldTrack());
     this.log('User opted in');
   }
 
