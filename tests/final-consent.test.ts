@@ -19,12 +19,11 @@ function loadSdk(): SdkModule {
 }
 
 const ENDPOINT = 'https://ingest.example.test';
-const WAITING = 'dl_dl_final_consent';
 const JOURNEY = 'dl_dl_journey';
 const GRANTED = ',C0001,C0002,C0004,';
 const REFUSED = ',C0001,';
 const VISITOR = 'anon_11111111-1111-4111-8111-111111111111';
-const SWITCH = 'dl_dl_opt_out_record';
+const STATE = 'dl_dl_opt_out_record_ws-final-consent';
 
 const config = {
   workspaceId: 'ws-final-consent',
@@ -54,7 +53,10 @@ describe('final consent record', () => {
   const status = (code: number) => async () => ({ ...(await ok()), ok: false, status: code });
   const names = () => requests.flatMap((r) => r.body.events.map((e: any) => e.event_name));
   const finals = () => requests.filter((r) => r.body.events.some((e: any) => e.event_name === '$consent_declined'));
-  const waiting = () => JSON.parse(localStorage.getItem(WAITING) ?? 'null');
+  const state = () => JSON.parse(localStorage.getItem(STATE) ?? '{}');
+  const waiting = () => (state().event ? state() : null);
+  /** A setConsent() refusal is sent after 3 seconds, if it still stands. */
+  const setConsentWait = async () => { await new Promise((resolve) => setTimeout(resolve, 3100)); await settle(); };
 
   beforeEach(() => {
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -385,7 +387,10 @@ describe('final consent record', () => {
       decline();
       instance.track('signup');
       await instance.flush();
-      await settle();
+      if (expected.source === 'set_consent') {
+        expect(requests).toHaveLength(0);
+        await setConsentWait();
+      }
       expect(names()).toEqual(['$consent_declined']);
       expect(kinds()).toEqual([expected]);
       const [event] = requests[0].body.events;
@@ -406,13 +411,14 @@ describe('final consent record', () => {
       await settle();
       expect(requests).toHaveLength(0);
       expect(policyRequests).toBe(asked);
-      for (const key of [WAITING, 'dl_dl_final_consent_done', SWITCH]) expect(localStorage.getItem(key)).toBeNull();
+      expect(Object.keys(localStorage).filter((key) => key.includes('opt_out_record'))).toEqual([]);
     });
 
     test('nothing was sent about this visitor yet: nothing is sent now', async () => {
       await open(ON, { trackPageViews: false });
       decline();
       await settle();
+      expect(waiting()).toBeNull();
       expect(requests).toHaveLength(0);
     });
   });
@@ -456,6 +462,16 @@ describe('final consent record', () => {
       expect(requests).toHaveLength(0);
     });
 
+    test('the same with tracking allowed as the page opened: an opt-out before anything was sent', async () => {
+      visitedBefore();
+      localStorage.removeItem('dl_dl_anonymous_id');
+      await open(ON, { trackPageViews: false });
+      expect(instance.getAnonymousId()).not.toBe(VISITOR);
+      instance.optOut();
+      await settle();
+      expect(requests).toHaveLength(0);
+    });
+
     test('a site that does not honor it: tracking goes on, no record', async () => {
       visitedBefore();
       gpc(true);
@@ -474,6 +490,19 @@ describe('final consent record', () => {
       shopify('', '');
       await open();
       (window as any).Shopify = { loadFeatures: () => undefined };
+      await open();
+      expect(requests).toHaveLength(0);
+    });
+
+    test('refused on the first visit before anything was sent: not taken for tracked before on the next page', async () => {
+      policy = ON;
+      shopify('yes', 'yes');
+      await open(); // the page view is queued
+      expect(localStorage.getItem(JOURNEY)).not.toBeNull();
+      shopify('no', 'no');
+      document.dispatchEvent(new Event('visitorConsentCollected'));
+      await settle();
+      await open();
       await open();
       expect(requests).toHaveLength(0);
     });
@@ -500,7 +529,7 @@ describe('final consent record', () => {
     await open();
     await instance.flush();
     instance.setConsent({ analytics: false });
-    await settle();
+    await setConsentWait();
     instance.optOut();
     await settle();
     instance.setConsent({ analytics: false });
@@ -548,8 +577,12 @@ describe('final consent record', () => {
     policy = ON;
     await open();
     expect([policyRequests, requests.length]).toEqual([0, 0]);
-    localStorage.setItem(SWITCH, JSON.stringify({ ws: 'ws-final-consent', at: Date.now() }));
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() - 31 * 86_400_000 }));
     await open();
+    expect([policyRequests, requests.length]).toEqual([0, 0]);
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() }));
+    await open();
+    await setConsentWait();
     await open();
     expect(policyRequests).toBe(1);
     expect(kinds()).toEqual([{ ...BOTH, source: 'set_consent' }]);
@@ -571,5 +604,105 @@ describe('final consent record', () => {
     expect(finals()).toHaveLength(2);
     expect(new Set(requests.map((r) => r.body.events[0].event_id)).size).toBe(1);
     expect(waiting()).toBeNull();
+  });
+
+  test('a site that says setConsent(no) on every page until its banner has loaded: no record for a visitor who said yes', async () => {
+    visitedBefore();
+    for (let page = 0; page < 2; page++) {
+      await open();
+      instance.setConsent({ analytics: false });
+      await settle();
+      instance.setConsent({ analytics: true });
+      await setConsentWait();
+    }
+    expect(finals()).toHaveLength(0);
+    expect(waiting()).toBeNull();
+  });
+
+  test('setConsent(no), and the page is left within the 3 seconds: sent on the next page', async () => {
+    await open();
+    await instance.flush();
+    instance.setConsent({ analytics: false, marketing: false });
+    policy = ON;
+    await open();
+    expect(finals()).toHaveLength(0);
+    await setConsentWait();
+    expect(kinds()).toEqual([{ ...BOTH, source: 'set_consent' }]);
+  });
+
+  test('a wider "no" on a later page is recorded too', async () => {
+    await open();
+    await instance.flush();
+    instance.setConsent({ analytics: false });
+    await setConsentWait();
+    policy = ON;
+    await open();
+    instance.optOut();
+    await settle();
+    expect(kinds()).toEqual([{ analytics: false, source: 'set_consent' }, { ...BOTH, source: 'opt_out' }]);
+  });
+
+  test('optOut() before the switch is known, then a reload: recorded on the next page, where the switch was on before', async () => {
+    visitedBefore();
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() }));
+    global.fetch = jest.fn(() => new Promise(() => undefined)) as unknown as typeof fetch; // no answer in time
+    instance = loadSdk().createDatalyrInstance();
+    instance.init(config);
+    instance.optOut();
+    policy = ON;
+    await open();
+    expect(kinds()).toEqual([{ ...BOTH, source: 'opt_out' }]);
+    expect(requests[0].body.events[0].visitor_id).toBe(VISITOR);
+  });
+
+  test('the switch went off: a later page asks at most 3 times, then never', async () => {
+    visitedBefore();
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() }));
+    localStorage.setItem('dl_dl_consent', JSON.stringify({ analytics: false, marketing: false }));
+    for (let page = 0; page < 5; page++) await open();
+    expect(policyRequests).toBe(3);
+    expect(requests).toHaveLength(0);
+  });
+
+  test('two workspaces in one browser keep their own record', async () => {
+    await open();
+    await instance.flush();
+    answer = async () => { throw new TypeError('network'); };
+    instance.optOut();
+    await settle();
+    expect(waiting().tries).toBe(1);
+    await open(ON, { workspaceId: 'ws-other' });
+    expect(waiting().tries).toBe(1);
+  });
+
+  test('a record older than 7 days is erased, not sent', async () => {
+    await open();
+    await instance.flush();
+    answer = async () => { throw new TypeError('network'); };
+    instance.optOut();
+    await settle();
+    const old = state();
+    old.event.timestamp = new Date(Date.now() - 8 * 86_400_000).toISOString();
+    localStorage.setItem(STATE, JSON.stringify(old));
+    answer = ok;
+    requests = [];
+    policy = ON;
+    await open();
+    expect(requests).toHaveLength(0);
+    expect(waiting()).toBeNull();
+  });
+
+  test('recording that fails never stops the opt-out', async () => {
+    await open();
+    await instance.flush();
+    const send = global.fetch;
+    global.fetch = (() => { throw new Error('blocked'); }) as unknown as typeof fetch;
+    expect(() => instance.optOut()).not.toThrow();
+    global.fetch = send;
+    requests = [];
+    instance.track('signup');
+    await instance.flush();
+    expect(requests).toHaveLength(0);
+    expect(localStorage.getItem(JOURNEY)).toBeNull();
   });
 });

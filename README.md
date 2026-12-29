@@ -100,7 +100,7 @@ When `opt_out_record` is turned on for your workspace, a visitor who was tracked
 - a refusal in Shopify's banner (`shopify`), or in a consent banner when `consent_tools` is on (the banner's name)
 - Global Privacy Control, unless your workspace does not honor it (`gpc`)
 
-It is sent once, and again only for a wider refusal or one that follows a new yes. Nothing is sent for a visitor who said no before any event was sent, for a question that has not been answered yet, or when the visitor refused analytics but allowed marketing. A send that fails is tried again on later pages, at most 3 times in 7 days.
+It is sent once, and again only for a wider refusal or one that follows a new yes. A `setConsent()` refusal is sent after 3 seconds, and only if it still stands, because some sites say no on every page until their banner has loaded. Nothing is sent for a visitor who said no before any event was sent, for a question that has not been answered yet, or when the visitor refused analytics but allowed marketing. A send that fails is tried again on later pages, at most 3 times in 7 days.
 
 ### A/B tests
 

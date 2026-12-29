@@ -224,10 +224,10 @@ class Datalyr {
   private heldLanding: CallMoment | null = null;
   private consentWatch: { stop: () => void; waiting: () => boolean; pendingSources: () => string[] } | null = null;
   // opt_out_record (remote switch): the one record of a refusal (final-consent.ts), and
-  // whether this visitor was tracked on earlier pages (a journey was stored when this page opened).
+  // the visitor ids stored when this page opened, for a visitor tracked on earlier pages.
   private optOutRecord = false;
   private finalConsent: FinalConsent | null = null;
-  private sentBefore = false;
+  private knownIds: Array<string | null> = [];
   // The answer of /sdk-consent-policy, asked for at most once per page.
   private policyAnswer: Promise<Record<string, unknown> | null> | null = null;
   // browser_bot_drop (remote switch): events from an automated browser are not sent.
@@ -363,6 +363,13 @@ class Datalyr {
       this.restoreFromURL();
     }
 
+    // Tracked on an earlier page (its journey is there), under the id stored then: read
+    // before the lines below store a new one.
+    this.finalConsent = new FinalConsent(this.config.workspaceId, () => this.config.endpoint!);
+    if (this.finalConsent.recordedPart() || this.hasJourney()) {
+      this.knownIds = [this.cookies.get('__dl_visitor_id'), storage.getString('dl_anonymous_id')];
+    }
+
     // Initialize modules.
     // don't write a persistent tracking cookie/localStorage id for a visitor who
     // is opted-out / GPC / DNT at init — the id stays in memory only (events don't send
@@ -422,9 +429,6 @@ class Datalyr {
         this.lastSpaPath = window.location.pathname + window.location.search + window.location.hash;
       },
     });
-    const journey = this.attribution.getJourney();
-    this.sentBefore = Array.isArray(journey) && journey.length > 0; // before this page adds to it
-    this.finalConsent = new FinalConsent(this.config.workspaceId, () => this.config.endpoint!);
     this.queue = new EventQueue(this.config);
     // Read now: a router or another script may take the parameter out of the address.
     this.pendingExperiments = pageExperimentViews();
@@ -902,8 +906,8 @@ class Datalyr {
         applyRemoteConfig(this.config, remote, this.explicitConfigKeys);
         rememberFastFirstPageView(this.config.workspaceId, remote);
         this.extraLinkSignals = remote?.extra_link_signals === true;
-        this.botDrop = remote?.browser_bot_drop === true;
         this.applyConsentToolsConfig(remote);
+        this.botDrop = remote?.browser_bot_drop === true;
         this.applyOptOutRecordConfig(remote);
         this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
         this.setBrowserSendLog(remote?.browser_send_log === true);
@@ -1552,7 +1556,6 @@ class Datalyr {
     if (this.hadUser) this.pendingExperiments = [];
     this.hadUser = false;
     this.identity.reset();
-    this.sentBefore = false; // that was the previous visitor id
     this.earlyPixelEvents = []; // the pixels start with the next user's id
     // The storage key is derived from the visitor id, which just changed. Without a new key
     // the next user's email would be stored under the old one and be unreadable on the next page.
@@ -3395,27 +3398,29 @@ class Datalyr {
         if (this.shouldTrack()) final.forget();
         return;
       }
-      const visitorId = this.identity.getAnonymousId();
-      const isNew = !final.covers(refusal) && this.hasDataOf(visitorId);
-      if (!isNew && !final.waiting()) return;
       if (this.botDrop && isAutomatedBrowser()) return;
-      if (!this.optOutRecord) {
-        // The container never starts for this visitor, so ask, but only where the switch
-        // was on before: with it off, no page makes a request it did not make before.
-        if (final.switchSeenOn()) void this.readConsentPolicy().then((policy) => this.applyOptOutRecordPolicy(policy));
-        return;
+      const on = this.optOutRecord;
+      if (!on && !final.mayAsk()) return;
+      if (!final.covers(refusal)) {
+        const id = this.identity.getAnonymousId();
+        if (this.queue.hasSent(id) || this.knownIds.includes(id)) final.keep(id, refusal);
+        else if (on && this.hasJourney()) final.skip();
       }
-      if (isNew) final.record(visitorId, refusal);
-      else final.retry();
+      if (!final.waiting()) return;
+      if (on) final.send();
+      else if (!this.policyAnswer) {
+        // The container never starts for this visitor, so ask, but only where the switch was
+        // on before: where it never was, no page makes a request it did not make before.
+        final.asked();
+        void this.readConsentPolicy().then((policy) => this.applyOptOutRecordPolicy(policy));
+      }
     } catch (error) {
       this.log('Final consent record skipped:', error);
     }
   }
 
-  /** Events of this id were sent: on this page, or on an earlier one under the id still stored. */
-  private hasDataOf(visitorId: string): boolean {
-    return this.queue.hasSent(visitorId)
-      || (this.sentBefore && (this.cookies.get('__dl_visitor_id') === visitorId || storage.getString('dl_anonymous_id') === visitorId));
+  private hasJourney(): boolean {
+    return !!(storage.get('dl_journey', null) as unknown[] | null)?.length;
   }
 
   /** opt_out_record in the config. Remembered, so that a later page knows to ask (recordRefusal). */
@@ -4400,10 +4405,11 @@ class Datalyr {
     this.switchWaitOver = false;
     this.consentRules = {};
     this.detectedConsent = {};
+    this.finalConsent?.stop();
     this.finalConsent = null;
     this.optOutRecord = false;
     this.policyAnswer = null;
-    this.sentBefore = false;
+    this.knownIds = [];
     this.botDrop = false;
     this.metaWatch?.stop();
     this.metaWatch = null;

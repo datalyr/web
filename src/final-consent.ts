@@ -16,15 +16,10 @@ import { storage } from './storage';
 import { generateUUID } from './utils';
 
 export const FINAL_CONSENT_EVENT = '$consent_declined';
-const STORAGE_KEY = 'dl_final_consent';
-// What was recorded for this browser ("analytics" or "analytics,marketing"), until it is
-// tracked again: GPC and a store's own answer meet the script again on every page.
-const RECORDED_KEY = 'dl_final_consent_done';
-// When the switch was last seen on, for the workspace.
-const SWITCH_KEY = 'dl_opt_out_record';
 const MAX_TRIES = 3;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SWITCH_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const SET_CONSENT_WAIT_MS = 3000;
 
 /** Only what was refused, never a "yes". `source` is the kind of "no". */
 export interface Refusal {
@@ -44,20 +39,44 @@ interface FinalConsentEvent {
   visitor_id: string;
 }
 
-interface Waiting {
-  event: FinalConsentEvent;
-  tries: number;
+/** One storage key per workspace, written only once the switch was seen on. */
+interface State {
+  /** When the config last said on, and how often a page asked again since without a send. */
+  on?: number;
+  asks?: number;
+  /**
+   * The refusal that was dealt with, until the visitor is tracked again: GPC and a store's
+   * own answer meet the script again on every page. 'none': there was nothing to record.
+   */
+  done?: 'analytics' | 'all' | 'none';
+  /** The record the server has not confirmed yet. */
+  event?: FinalConsentEvent;
+  tries?: number;
 }
 
 export class FinalConsent {
-  private triedThisPage = false;
+  private readonly key: string;
+  private tried?: string; // the event_id sent on this page
+  private timer?: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly workspaceId: string, private readonly endpoint: () => string) {}
+  constructor(private readonly workspaceId: string, private readonly endpoint: () => string) {
+    this.key = `dl_opt_out_record_${workspaceId}`;
+  }
 
-  /** A new refusal: replaces any record still waiting. */
-  record(visitorId: string, refusal: Refusal): void {
-    storage.set(RECORDED_KEY, refusal.marketing === false ? 'analytics,marketing' : 'analytics');
-    this.send({
+  private get state(): State {
+    return (storage.get(this.key, null) as State | null) ?? {};
+  }
+
+  private set state(state: State) {
+    if (state.on || state.done || state.event) storage.set(this.key, state);
+    else storage.remove(this.key);
+  }
+
+  /** A new refusal: replaces any record still waiting. send() sends it. */
+  keep(visitorId: string, refusal: Refusal): void {
+    this.state = {
+      ...this.state,
+      done: refusal.marketing === false ? 'all' : 'analytics',
       tries: 0,
       event: {
         workspace_id: this.workspaceId,
@@ -69,57 +88,77 @@ export class FinalConsent {
         anonymous_id: visitorId,
         visitor_id: visitorId,
       },
-    });
+    };
   }
 
-  /** This refusal, or one that says at least as much, was recorded already. */
+  /** Refused before anything was sent: later pages must not take this visit for an earlier one. */
+  skip(): void {
+    this.state = { ...this.state, done: 'none' };
+  }
+
+  /** This refusal, or one that says at least as much, was dealt with already. */
   covers(refusal: Refusal): boolean {
-    const recorded = storage.get(RECORDED_KEY, null);
-    return recorded === 'analytics,marketing' || (recorded === 'analytics' && refusal.marketing !== false);
+    const { done } = this.state;
+    return !!done && (done !== 'analytics' || refusal.marketing !== false);
   }
 
-  /** The record that was never confirmed, or null. One that may not be sent any more is erased. */
-  waiting(): Waiting | null {
-    const waiting = storage.get(STORAGE_KEY, null) as Waiting | null;
-    if (!waiting) return null;
-    if (waiting.event?.workspace_id === this.workspaceId && waiting.tries < MAX_TRIES
-      && Date.now() - Date.parse(waiting.event.timestamp) < MAX_AGE_MS) return waiting;
-    storage.remove(STORAGE_KEY);
-    return null;
+  /** A narrower refusal was recorded, so there is data of this visitor. */
+  recordedPart(): boolean {
+    return this.state.done === 'analytics';
   }
 
-  /** The refusal still stands on a later page: try that record again. */
-  retry(): void {
-    const waiting = this.waiting();
-    if (waiting && !this.triedThisPage) this.send(waiting);
+  /** A record waits. One that may not be sent any more is erased. */
+  waiting(): boolean {
+    const { state } = this;
+    if (!state.event) return false;
+    if ((state.tries ?? 0) < MAX_TRIES && Date.now() - Date.parse(state.event.timestamp) < MAX_AGE_MS) return true;
+    this.state = { ...state, event: undefined };
+    return false;
   }
 
   /** The visitor is tracked again: the next refusal is a new one. */
   forget(): void {
-    storage.remove(STORAGE_KEY);
-    storage.remove(RECORDED_KEY);
+    const { on, done, event } = this.state;
+    if (done || event) this.state = { on };
   }
 
   /** The config's answer about the switch. Off: a record still waiting is not sent any more. */
   noteSwitch(on: boolean): void {
-    if (on) storage.set(SWITCH_KEY, { ws: this.workspaceId, at: Date.now() });
-    else {
-      storage.remove(STORAGE_KEY);
-      storage.remove(SWITCH_KEY);
+    const { state } = this;
+    this.state = on ? { ...state, on: Date.now(), asks: 0 } : state.event ? {} : { done: state.done };
+  }
+
+  /** Worth asking for the switch: on in a config of the last 30 days, and not asked in vain too often. */
+  mayAsk(): boolean {
+    const { on = 0, asks = 0 } = this.state;
+    return asks < MAX_TRIES && Date.now() - on < SWITCH_MAX_AGE_MS;
+  }
+
+  asked(): void {
+    const { state } = this;
+    this.state = { ...state, asks: (state.asks ?? 0) + 1 };
+  }
+
+  /** Closed: what still waits is for the next page. */
+  stop(): void {
+    clearTimeout(this.timer);
+  }
+
+  /** Sends the waiting record, once per page. */
+  send(waited = false): void {
+    const { state } = this;
+    const { event } = state;
+    if (!event || this.tried === event.event_id) return;
+    // Some sites say setConsent({ analytics: false }) on every page until their banner has loaded.
+    if (!waited && event.event_data.consent_detected.source === 'set_consent') {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.send(true), SET_CONSENT_WAIT_MS);
+      return;
     }
-  }
-
-  /** The switch was on in a config this browser saw in the last 30 days. */
-  switchSeenOn(): boolean {
-    const seen = storage.get(SWITCH_KEY, null) as { ws?: string; at?: number } | null;
-    return seen?.ws === this.workspaceId && Date.now() - (seen.at ?? 0) < SWITCH_MAX_AGE_MS;
-  }
-
-  private send({ event, tries }: Waiting): void {
-    this.triedThisPage = true;
-    // The last try leaves nothing behind.
-    if (tries + 1 < MAX_TRIES) storage.set(STORAGE_KEY, { event, tries: tries + 1 });
-    else storage.remove(STORAGE_KEY);
+    this.tried = event.event_id;
+    const tries = (state.tries ?? 0) + 1;
+    // The last try leaves no record behind.
+    this.state = { ...state, asks: 0, tries, event: tries < MAX_TRIES ? event : undefined };
     fetch(this.endpoint(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -132,7 +171,7 @@ export class FinalConsent {
         // Same reading of a 4xx as the queue: 403, 408 and 429 mean "not now", the rest "never".
         const settled = ok || (status >= 400 && status < 500 && ![403, 408, 429].includes(status));
         // Erase it, unless a newer refusal has replaced it meanwhile.
-        if (settled && this.waiting()?.event.event_id === event.event_id) storage.remove(STORAGE_KEY);
+        if (settled && this.state.event?.event_id === event.event_id) this.state = { ...this.state, event: undefined };
       })
       .catch(() => { /* not delivered: a later page tries again */ });
   }

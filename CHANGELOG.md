@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The record of a refusal (remote config key `opt_out_record`, off until DATALYR turns it on for a workspace): a visitor who was tracked before and says no, with `optOut()`, `setConsent()`, Shopify's banner, a consent banner under `consent_tools` or Global Privacy Control, leaves one `$consent_declined` with the anonymous id, what was refused, how, and the time. New `localStorage` keys `dl_dl_final_consent`, `dl_dl_final_consent_done` and `dl_dl_opt_out_record`, written only while it is on.
+- The record of a refusal (remote config key `opt_out_record`, off until DATALYR turns it on for a workspace): a visitor who was tracked before and says no, with `optOut()`, `setConsent()`, Shopify's banner, a consent banner under `consent_tools` or Global Privacy Control, leaves one `$consent_declined` with the anonymous id, what was refused, how, and the time. New `localStorage` key `dl_dl_opt_out_record_<workspace>`, written only once it was seen on.
 
 ## 1.13.1
 
