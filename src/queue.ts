@@ -128,6 +128,9 @@ export class EventQueue {
   private SENT_KEY = 'dl_offline_sent';
   // Events in a request the browser finishes even when the page goes away (keepalive).
   private onWire = new Set<string>();
+  // Visitor ids whose events this page tried to send. A failed try counts: the server may
+  // still have received it.
+  readonly sentIds = new Set<string>();
   // Critical events whose own send is still running, retries included: the backlog drain
   // leaves them alone.
   private clears = 0; // how often clear() ran: a batch from before it is not sent again
@@ -532,6 +535,7 @@ export class EventQueue {
       const timeout = controller ? setTimeout(() => controller.abort(), SEND_TIMEOUT_MS) : null;
       let response: Response;
       if (useKeepalive) for (const e of events) this.onWire.add(e.event_id);
+      this.noteSent(events);
       try {
         response = await fetch(currentEndpoint, {
           method: 'POST',
@@ -1353,6 +1357,7 @@ export class EventQueue {
         type: 'application/json'
       });
       if (!navigator.sendBeacon(this.config.endpoint, blob)) break;
+      this.noteSent(chunk);
       beaconed += chunk.length;
       sent.push(...chunk.map(e => e.event_id));
     }
@@ -1390,6 +1395,10 @@ export class EventQueue {
   hold(): void {
     this.enabled = false;
     this.held = true;
+  }
+
+  private noteSent(events: IngestEventPayload[]): void {
+    for (const event of events) this.sentIds.add(event.visitor_id);
   }
 
   isHeld(): boolean {

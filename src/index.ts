@@ -27,6 +27,7 @@ import {
 } from './early-queue';
 import { browserBotDropRemembered, metaPixelWatchRemembered, rememberedConsentTools, consentToolsAnswer, switchAnswer, extraLinkSignalsRemembered, fastFirstPageViewRemembered, rememberFastFirstPageView, rememberedPrivacyPolicy } from './fast-pageview';
 import { isAutomatedBrowser } from './browser-bots';
+import { FinalConsent, type Refusal } from './final-consent';
 import { MetaPixelWatch } from './meta-watch';
 import { SendLog } from './send-log';
 import { setFirstPartySwitches } from './first-party';
@@ -222,6 +223,14 @@ class Datalyr {
   // The landing page, when tracking was held as it loaded (captureLandingAttribution).
   private heldLanding: CallMoment | null = null;
   private consentWatch: { stop: () => void; waiting: () => boolean; pendingSources: () => string[] } | null = null;
+  // opt_out_record (remote switch): the one record of a refusal (final-consent.ts), and
+  // the visitor ids stored when this page opened, for a visitor tracked on earlier pages.
+  private optOutRecord = false;
+  private finalConsent!: FinalConsent;
+  private knownIds: Array<string | null> = [];
+  private refusalTimer?: ReturnType<typeof setTimeout>;
+  // The answer of /sdk-consent-policy, asked for at most once per page.
+  private policyAnswer: Promise<Record<string, unknown> | null> | null = null;
   // browser_bot_drop (remote switch): events from an automated browser are not sent.
   private botDrop = false;
   // meta_pixel_watch (remote switch): counts other tools' Meta pixel calls (detect only).
@@ -355,6 +364,12 @@ class Datalyr {
       this.restoreFromURL();
     }
 
+    // Tracked on an earlier page (its journey is there), under the id stored then: read
+    // before the lines below store a new one.
+    this.finalConsent = new FinalConsent(this.config.workspaceId);
+    this.knownIds = this.finalConsent.get().done === 1 || this.hasJourney()
+      ? [this.cookies.get('__dl_visitor_id'), storage.getString('dl_anonymous_id')] : [];
+
     // Initialize modules.
     // don't write a persistent tracking cookie/localStorage id for a visitor who
     // is opted-out / GPC / DNT at init — the id stays in memory only (events don't send
@@ -467,6 +482,7 @@ class Datalyr {
 
     this.initialized = true;
     this.purgeIfAlreadyRefused();
+    this.recordRefusal();
     this.log('SDK initialized');
 
     // Early-call queue: the rest of the queued calls (opt-out / opt-in, then every
@@ -892,6 +908,7 @@ class Datalyr {
         this.extraLinkSignals = remote?.extra_link_signals === true;
         this.applyConsentToolsConfig(remote);
         this.botDrop = remote?.browser_bot_drop === true;
+        this.applyOptOutRecord(remote, true);
         this.setMetaPixelWatch(remote?.meta_pixel_watch === true);
         this.setBrowserSendLog(remote?.browser_send_log === true);
         const signals = remote?.page_signals;
@@ -1834,6 +1851,7 @@ class Datalyr {
     // opted-out visitor must not keep it. No write when it is absent. The
     // script's own __dl_visitor_id is kept, as before.
     this.identity.clearServerVisitorCookie();
+    this.recordRefusal();
     this.log('User opted out');
   }
 
@@ -1858,6 +1876,7 @@ class Datalyr {
     this.syncInAppHandoff();
     this.syncReplay();
     this.startExperiments();
+    this.recordRefusal(this.shouldTrack());
     this.log('User opted in');
   }
 
@@ -1928,6 +1947,7 @@ class Datalyr {
     this.replayHeldCalls();
     this.startExperiments();
     if (this.consentTools) void this.container?.releaseHeldDestinations();
+    this.recordRefusal(this.shouldTrack());
 
     this.log('Consent updated:', consent);
   }
@@ -3332,8 +3352,107 @@ class Datalyr {
     if (this.analyticsRefused()) {
       this.discardUnsent();
       this.purgeAfterAnalyticsWithdrawal();
+      this.recordRefusal();
     }
     if (this.detectedDenies('marketing') && !this.heldForAnswer('marketing')) this.attribution?.forgetSeenTwclid();
+  }
+
+  /**
+   * What this visitor refused and how, or null. Only a real "no" that stops tracking:
+   * not a question without an answer (a banner, a store's consent API that is still
+   * loading or was never answered), and not Do Not Track. Not when ads were allowed
+   * in so many words: that is not a "no" to being in an ad audience.
+   */
+  private refusal(): Refusal | null {
+    if (this.optedOut) return { analytics: false, marketing: false, source: 'opt_out' };
+    const gpc = this.config.respectGlobalPrivacyControl === true && isGlobalPrivacyControlEnabled();
+    const site = this.consent || {} as ConsentConfig;
+    const source = site.analytics === false ? 'set_consent'
+      : this.shopifyAnalyticsConsent() === false && this.shopifyAnswer('analytics') === 'no' ? 'shopify'
+        : this.analyticsRefused() ? (this.consentDetectedField() || {}).source as string | undefined
+          : gpc ? 'gpc' : null;
+    if (source === null) return null;
+    const detected = this.detectedConsent; // empty without consent_tools
+    const adsOpen = (detected.unanswered || []).includes('marketing');
+    const ads = this.shopifyAnswer('marketing');
+    const marketing = gpc || site.marketing === false || site.sale === false || ads === 'no'
+      || (this.detectedDenies('marketing') && !adsOpen);
+    if (!marketing && (adsOpen || site.marketing || detected.marketing || ads === 'yes')) return null;
+    return { analytics: false, marketing: marketing ? false : undefined, source };
+  }
+
+  /**
+   * opt_out_record: tell the server about a refusal, once, when DATALYR has data of this
+   * visitor (final-consent.ts). Called wherever an answer or the switch may have changed;
+   * without a refusal it only drops a record that no longer stands. Never throws: a
+   * refusal is carried out whether or not it can be recorded.
+   * settled: a yes from optIn() or setConsent(), or what stands 3 seconds after a no.
+   */
+  private recordRefusal(settled?: boolean): void {
+    try {
+      if (!this.initialized) return;
+      const final = this.finalConsent;
+      const on = this.optOutRecord;
+      const refusal = this.refusal();
+      if (!refusal) {
+        // Not before the switch is known: Shopify or a banner may load after this script, and
+        // a refusal that was recorded would then look like a new one on every page.
+        if (settled || (on && this.shouldTrack())) final.forget();
+        return;
+      }
+      if (this.botDrop && isAutomatedBrowser()) return;
+      if (!on && !final.mayAsk()) {
+        final.waiting(); // erases a record that is too old
+        return;
+      }
+      if (!final.covers(refusal)) {
+        const id = this.identity.getAnonymousId();
+        if (this.queue.sentIds.has(id) || this.knownIds.includes(id)) final.keep(id, refusal);
+        // Nothing was sent: later pages must not take this visit's journey for an earlier one.
+        else if (on && this.hasJourney()) final.set({ done: 2 });
+      }
+      if (!final.waiting()) return;
+      if (!on) {
+        // The container never starts for this visitor, so ask, but only where the switch was
+        // on before: where it never was, no page makes a request it did not make before.
+        if (!this.policyAnswer) {
+          final.set({ asks: final.get().asks! + 1 });
+          this.askOptOutRecord();
+        }
+        return;
+      }
+      clearTimeout(this.refusalTimer);
+      if (settled || refusal.source !== 'set_consent') final.send(this.config.endpoint!);
+      // Some sites say setConsent({ analytics: false }) on every page until their banner has
+      // loaded: look again in 3 seconds.
+      else this.refusalTimer = setTimeout(() => this.recordRefusal(true), 3000);
+    } catch {
+      // not recorded
+    }
+  }
+
+  private hasJourney(): boolean {
+    return !!(storage.get('dl_journey') || '').length;
+  }
+
+  /** opt_out_record in the config. Remembered, so that a later page knows to ask (recordRefusal). */
+  private applyOptOutRecord(remote: SdkRemoteConfig | null | undefined, inConfig?: boolean): void {
+    const on = switchAnswer(remote, 'opt_out_record');
+    if (on === null) return;
+    this.optOutRecord = on;
+    this.finalConsent.noteSwitch(on, inConfig);
+    this.recordRefusal();
+  }
+
+  /**
+   * ... and in /sdk-consent-policy, where a missing key can also mean "not known yet" and
+   * changes nothing. An answer that comes after destroy() is not for this workspace.
+   */
+  private askOptOutRecord(): void {
+    const asked = this.readConsentPolicy();
+    void asked.then((policy) => {
+      if (asked === this.policyAnswer) this.applyOptOutRecord(policy as SdkRemoteConfig | null);
+    });
   }
 
   /** meta_pixel_watch on / off. Detect only: never blocks or alters a call. */
@@ -3408,6 +3527,7 @@ class Datalyr {
         // The banner withdrew analytics: the same purge as a setConsent() withdrawal.
         if (this.analyticsRefused()) this.purgeAfterAnalyticsWithdrawal();
       }
+      this.recordRefusal();
       const marketing = this.consentAllowsMarketing();
       const marketingHeld = this.heldForAnswer('marketing');
       if ((!allowed || !marketing) && this.autoIdentify) {
@@ -3553,6 +3673,22 @@ class Datalyr {
   }
 
   /**
+   * What the shopper chose for `purpose` in Shopify's banner, or null. No choice yet in a
+   * region that asks first, and an API that is still loading, are null: for both of them
+   * shopifyAnalyticsConsent() is false too, but nobody refused anything.
+   */
+  private shopifyAnswer(purpose: 'analytics' | 'marketing'): unknown {
+    try {
+      const cp = this.getShopifyCustomerPrivacy();
+      const answer = cp.currentVisitorConsent ? cp.currentVisitorConsent()[purpose] : cp.getTrackingConsent();
+      if (answer !== undefined) return answer;
+    } catch {
+      // not loaded
+    }
+    return this.shopifyServerTimingDecline(purpose) ? 'no' : null;
+  }
+
+  /**
    * Best effort, for the window before the Customer Privacy API loads: did the
    * visitor decline `purpose` on an earlier page? Shopify no longer exposes its
    * consent cookie to scripts; it sends the state as the `_cmp` Server-Timing
@@ -3624,15 +3760,8 @@ class Datalyr {
     // the container, which never starts for a visitor we may not track.
     const askPrivacy = this.privacyPolicyCouldRelease();
     if (!askShopify && !askPrivacy) return;
-    const workspaceId = this.config.workspaceId;
-    const endpoint = this.config.endpoint;
-    if (!workspaceId || !endpoint) return;
     try {
-      fetch(`${endpoint}/sdk-consent-policy?ws=${encodeURIComponent(workspaceId)}`, {
-        method: 'GET',
-        credentials: 'omit',
-      })
-        .then((response) => (response && response.ok ? response.json() : null))
+      this.readConsentPolicy()
         .then((policy) => {
           if (!policy) return;
           if (askPrivacy) this.applyPrivacyPolicy(policy);
@@ -3650,9 +3779,23 @@ class Datalyr {
         .catch(() => {
           // best-effort — the default (wait) stands
         });
+      this.askOptOutRecord(); // after the lines above: a GPC that is not honored is not a refusal
     } catch {
       // best-effort
     }
+  }
+
+  /** GET /sdk-consent-policy, once per page. null = no answer. */
+  private readConsentPolicy(): Promise<Record<string, unknown> | null> {
+    const { workspaceId, endpoint } = this.config;
+    if (!workspaceId || !endpoint) return Promise.resolve(null);
+    this.policyAnswer = this.policyAnswer || fetch(`${endpoint}/sdk-consent-policy?ws=${encodeURIComponent(workspaceId)}`, {
+      method: 'GET',
+      credentials: 'omit',
+    })
+      .then((response) => (response && response.ok ? response.json() : null))
+      .catch(() => null);
+    return this.policyAnswer;
   }
 
   /**
@@ -3782,6 +3925,7 @@ class Datalyr {
 
     this.maybeTrackShopifyProductView();
     if (this.consentTools) void this.container?.releaseHeldDestinations();
+    this.recordRefusal();
 
     this.log('Shopify consent collected — analytics allowed:', allowed, '— marketing blocked:', marketingBlocked);
   }
@@ -4274,6 +4418,9 @@ class Datalyr {
     this.switchWaitOver = false;
     this.consentRules = {};
     this.detectedConsent = {};
+    clearTimeout(this.refusalTimer);
+    this.optOutRecord = false;
+    this.policyAnswer = null;
     this.botDrop = false;
     this.metaWatch?.stop();
     this.metaWatch = null;

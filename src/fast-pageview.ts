@@ -94,6 +94,7 @@ export function extraLinkSignalsRemembered(workspaceId: string, now: number = Da
 const SAME_READ_SWITCHES = [
   'consent_tools', 'fast_first_pageview', 'extra_link_signals', 'browser_bot_drop', 'meta_pixel_watch',
   'browser_send_log', 'first_party_modules', 'google_tag_gateway', 'page_signals', 'experiment_tracking',
+  'opt_out_record',
 ] as const;
 
 /**
@@ -106,7 +107,7 @@ export function consentToolsAnswer(remote: SdkRemoteConfig | null | undefined): 
 }
 
 /** The same for any switch of that read. */
-export function switchAnswer(remote: SdkRemoteConfig | null | undefined, key: 'consent_tools' | 'experiment_tracking'): boolean | null {
+export function switchAnswer(remote: SdkRemoteConfig | null | undefined, key: 'consent_tools' | 'experiment_tracking' | 'opt_out_record'): boolean | null {
   if (!remote || typeof remote !== 'object') return null;
   const answer = remote[key];
   if (answer !== undefined && answer !== null) return answer === true;
