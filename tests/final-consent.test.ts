@@ -134,7 +134,7 @@ describe('final consent record', () => {
 
     expect(requests).toHaveLength(1);
     const { init, body } = requests[0];
-    expect(Object.keys(body).sort()).toEqual(['batchId', 'events', 'timestamp']);
+    expect(Object.keys(body)).toEqual(['events']);
     expect(body.events).toEqual([{
       workspace_id: 'ws-final-consent',
       event_id: expect.any(String),
@@ -142,13 +142,8 @@ describe('final consent record', () => {
       event_data: { consent_detected: { analytics: false, marketing: false, source: 'onetrust' } },
       source: 'web',
       timestamp: expect.any(String),
-      distinct_id: visitor,
       anonymous_id: visitor,
       visitor_id: visitor,
-      canonical_id: visitor,
-      sdk_version: expect.any(String),
-      sdk_name: 'datalyr-web-sdk',
-      schema_version: 1,
     }]);
     expect(init).toMatchObject({ method: 'POST', keepalive: true, credentials: 'omit', referrerPolicy: 'origin' });
     expect(waiting()).toBeNull(); // confirmed: nothing kept

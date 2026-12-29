@@ -3397,7 +3397,7 @@ class Datalyr {
       }
       const visitorId = this.identity.getAnonymousId();
       const isNew = !final.covers(refusal) && this.hasDataOf(visitorId);
-      if (!isNew && !final.isWaiting()) return;
+      if (!isNew && !final.waiting()) return;
       if (this.botDrop && isAutomatedBrowser()) return;
       if (!this.optOutRecord) {
         // The container never starts for this visitor, so ask, but only where the switch
