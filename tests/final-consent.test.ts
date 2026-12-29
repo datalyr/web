@@ -834,4 +834,35 @@ describe('final consent record', () => {
     expect(waiting()).toBeNull();
     expect(requests).toHaveLength(0);
   });
+
+  describe.each<[string, () => void, () => void]>([
+    ['optOut() and optIn()', () => instance.optOut(), () => instance.optIn()],
+    ['setConsent()', () => instance.setConsent({ analytics: false, marketing: false }), () => instance.setConsent({ analytics: true, marketing: true })],
+  ])('%s: a no on an earlier visit, then yes and no again on a page that never loaded the config', (_name, no, yes) => {
+    test.each([['delivered', true], ['still waiting', false]])('the first one %s: the last no is recorded, with its own time', async (_first, delivered) => {
+      policy = ON;
+      await open();
+      await instance.flush();
+      if (!delivered) answer = async () => { throw new TypeError('network'); };
+      no();
+      await setConsentWait();
+      expect(finals()).toHaveLength(1);
+      answer = ok;
+      policy = {}; // the next page opens with a "no": no config, and the privacy answer does not know
+      await open();
+      yes();
+      instance.track('signup');
+      await instance.flush();
+      expect(names()).toContain('signup');
+      policy = ON;
+      no();
+      await setConsentWait();
+      await open();
+      await setConsentWait();
+      expect(finals()).toHaveLength(2);
+      const [first, last] = finals().map((r) => r.body.events[0]);
+      expect(last.event_id).not.toBe(first.event_id);
+      expect(Date.parse(last.timestamp)).toBeGreaterThan(Date.parse(first.timestamp));
+    });
+  });
 });

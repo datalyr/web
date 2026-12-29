@@ -1876,7 +1876,7 @@ class Datalyr {
     this.syncInAppHandoff();
     this.syncReplay();
     this.startExperiments();
-    this.recordRefusal();
+    this.recordRefusal(true);
     this.log('User opted in');
   }
 
@@ -1947,7 +1947,7 @@ class Datalyr {
     this.replayHeldCalls();
     this.startExperiments();
     if (this.consentTools) void this.container?.releaseHeldDestinations();
-    this.recordRefusal();
+    this.recordRefusal(this.shouldTrack());
 
     this.log('Consent updated:', consent);
   }
@@ -3386,6 +3386,7 @@ class Datalyr {
    * visitor (final-consent.ts). Called wherever an answer or the switch may have changed;
    * without a refusal it only drops a record that no longer stands. Never throws: a
    * refusal is carried out whether or not it can be recorded.
+   * settled: a yes from optIn() or setConsent(), or what stands 3 seconds after a no.
    */
   private recordRefusal(settled?: boolean): void {
     try {
@@ -3396,7 +3397,7 @@ class Datalyr {
       if (!refusal) {
         // Not before the switch is known: Shopify or a banner may load after this script, and
         // a refusal that was recorded would then look like a new one on every page.
-        if (on && (settled || this.shouldTrack())) final.forget();
+        if (settled || (on && this.shouldTrack())) final.forget();
         return;
       }
       if (this.botDrop && isAutomatedBrowser()) return;
@@ -4417,6 +4418,7 @@ class Datalyr {
     this.switchWaitOver = false;
     this.consentRules = {};
     this.detectedConsent = {};
+    clearTimeout(this.refusalTimer);
     this.optOutRecord = false;
     this.policyAnswer = null;
     this.botDrop = false;
