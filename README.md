@@ -91,6 +91,17 @@ Two limits: Google consent mode settings for a region only (`region: [...]`) are
 
 The switch is remembered in the browser for 7 days, in case a later config answer carries no switches at all. An answer with other switches but not this one turns it off.
 
+### The record of a refusal
+
+When `opt_out_record` is turned on for your workspace, a visitor who was tracked before and then says no leaves one last record, `$consent_declined`. It holds the visitor's anonymous id, what was refused, how, and the time: no page, session or user, and it is sent without cookies. A "no" is one of:
+
+- `datalyr.optOut()` (`opt_out`)
+- `setConsent()` with `analytics: false` (`set_consent`)
+- a refusal in Shopify's banner (`shopify`), or in a consent banner when `consent_tools` is on (the banner's name)
+- Global Privacy Control, unless your workspace does not honor it (`gpc`)
+
+It is sent once, and again only for a wider refusal or one that follows a new yes. Nothing is sent for a visitor who said no before any event was sent, for a question that has not been answered yet, or when the visitor refused analytics but allowed marketing. A send that fails is tried again on later pages, at most 3 times in 7 days.
+
 ### A/B tests
 
 When `experiment_tracking` is turned on for your workspace, the SDK records which version of a page each visitor saw first, whatever tool runs the test. Name the experiment and the version in one of three ways:
