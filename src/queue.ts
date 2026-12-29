@@ -128,7 +128,9 @@ export class EventQueue {
   private SENT_KEY = 'dl_offline_sent';
   // Events in a request the browser finishes even when the page goes away (keepalive).
   private onWire = new Set<string>();
-  private sentVisitors = new Set<string>(); // visitor ids whose events this page tried to send (hasSent)
+  // Visitor ids whose events this page tried to send. A failed try counts: the server may
+  // still have received it.
+  readonly sentIds = new Set<string>();
   // Critical events whose own send is still running, retries included: the backlog drain
   // leaves them alone.
   private clears = 0; // how often clear() ran: a batch from before it is not sent again
@@ -1395,16 +1397,8 @@ export class EventQueue {
     this.held = true;
   }
 
-  /**
-   * Whether this page tried to send events of this visitor. A failed try counts: the
-   * server may still have received it.
-   */
-  hasSent(visitorId: string): boolean {
-    return this.sentVisitors.has(visitorId);
-  }
-
   private noteSent(events: IngestEventPayload[]): void {
-    for (const event of events) this.sentVisitors.add(event.visitor_id);
+    for (const event of events) this.sentIds.add(event.visitor_id);
   }
 
   isHeld(): boolean {

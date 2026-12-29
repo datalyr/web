@@ -577,10 +577,10 @@ describe('final consent record', () => {
     policy = ON;
     await open();
     expect([policyRequests, requests.length]).toEqual([0, 0]);
-    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() - 31 * 86_400_000 }));
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() - 31 * 86_400_000, asks: 0 }));
     await open();
     expect([policyRequests, requests.length]).toEqual([0, 0]);
-    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() }));
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now(), asks: 0 }));
     await open();
     await setConsentWait();
     await open();
@@ -644,7 +644,7 @@ describe('final consent record', () => {
 
   test('optOut() before the switch is known, then a reload: recorded on the next page, where the switch was on before', async () => {
     visitedBefore();
-    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() }));
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now(), asks: 0 }));
     global.fetch = jest.fn(() => new Promise(() => undefined)) as unknown as typeof fetch; // no answer in time
     instance = loadSdk().createDatalyrInstance();
     instance.init(config);
@@ -657,7 +657,7 @@ describe('final consent record', () => {
 
   test('the switch went off: a later page asks at most 3 times, then never', async () => {
     visitedBefore();
-    localStorage.setItem(STATE, JSON.stringify({ on: Date.now() }));
+    localStorage.setItem(STATE, JSON.stringify({ on: Date.now(), asks: 0 }));
     localStorage.setItem('dl_dl_consent', JSON.stringify({ analytics: false, marketing: false }));
     for (let page = 0; page < 5; page++) await open();
     expect(policyRequests).toBe(3);

@@ -46,97 +46,83 @@ interface State {
   asks?: number;
   /**
    * The refusal that was dealt with, until the visitor is tracked again: GPC and a store's
-   * own answer meet the script again on every page. 'none': there was nothing to record.
+   * own answer meet the script again on every page. 1: analytics alone. 2: all there is to
+   * record, or there was nothing to record it for.
    */
-  done?: 'analytics' | 'all' | 'none';
+  done?: 1 | 2;
   /** The record the server has not confirmed yet. */
   event?: FinalConsentEvent;
   tries?: number;
 }
 
+// Plain syntax on purpose: `?.` and `??` are compiled to longer code, and every page of
+// every site loads this (scripts/check-bundle.js holds its size).
 export class FinalConsent {
   private readonly key: string;
   private tried?: string; // the event_id sent on this page
   private timer?: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly workspaceId: string, private readonly endpoint: () => string) {
-    this.key = `dl_opt_out_record_${workspaceId}`;
+  constructor(private readonly ws: string, private readonly endpoint: () => string) {
+    this.key = 'dl_opt_out_record_' + ws;
   }
 
-  private get state(): State {
-    return (storage.get(this.key, null) as State | null) ?? {};
+  get(): State {
+    return storage.get(this.key, null) || {};
   }
 
-  private set state(state: State) {
+  set(change: State): void {
+    const state = { ...this.get(), ...change };
     if (state.on || state.done || state.event) storage.set(this.key, state);
     else storage.remove(this.key);
   }
 
   /** A new refusal: replaces any record still waiting. send() sends it. */
-  keep(visitorId: string, refusal: Refusal): void {
-    this.state = {
-      ...this.state,
-      done: refusal.marketing === false ? 'all' : 'analytics',
+  keep(id: string, refusal: Refusal): void {
+    this.set({
+      done: refusal.marketing === false ? 2 : 1,
       tries: 0,
       event: {
-        workspace_id: this.workspaceId,
+        workspace_id: this.ws,
         event_id: generateUUID(),
         event_name: FINAL_CONSENT_EVENT,
         event_data: { consent_detected: refusal },
         source: 'web',
         timestamp: new Date().toISOString(),
-        anonymous_id: visitorId,
-        visitor_id: visitorId,
+        anonymous_id: id,
+        visitor_id: id,
       },
-    };
-  }
-
-  /** Refused before anything was sent: later pages must not take this visit for an earlier one. */
-  skip(): void {
-    this.state = { ...this.state, done: 'none' };
+    });
   }
 
   /** This refusal, or one that says at least as much, was dealt with already. */
   covers(refusal: Refusal): boolean {
-    const { done } = this.state;
-    return !!done && (done !== 'analytics' || refusal.marketing !== false);
-  }
-
-  /** A narrower refusal was recorded, so there is data of this visitor. */
-  recordedPart(): boolean {
-    return this.state.done === 'analytics';
+    return this.get().done! >= (refusal.marketing === false ? 2 : 1); // undefined: false
   }
 
   /** A record waits. One that may not be sent any more is erased. */
   waiting(): boolean {
-    const { state } = this;
-    if (!state.event) return false;
-    if ((state.tries ?? 0) < MAX_TRIES && Date.now() - Date.parse(state.event.timestamp) < MAX_AGE_MS) return true;
-    this.state = { ...state, event: undefined };
-    return false;
+    const { event, tries } = this.get();
+    if (!event) return false;
+    const waits = tries! < MAX_TRIES && Date.now() - Date.parse(event.timestamp) < MAX_AGE_MS;
+    if (!waits) this.set({ event: undefined });
+    return waits;
   }
 
   /** The visitor is tracked again: the next refusal is a new one. */
   forget(): void {
-    const { on, done, event } = this.state;
-    if (done || event) this.state = { on };
+    if (this.get().done) this.set({ done: undefined, event: undefined });
   }
 
   /** The config's answer about the switch. Off: a record still waiting is not sent any more. */
   noteSwitch(on: boolean): void {
-    const { state } = this;
-    this.state = on ? { ...state, on: Date.now(), asks: 0 } : state.event ? {} : { done: state.done };
+    const { done, event } = this.get();
+    this.set(on ? { on: Date.now(), asks: 0 } : { on: 0, done: event ? undefined : done, event: undefined });
   }
 
   /** Worth asking for the switch: on in a config of the last 30 days, and not asked in vain too often. */
   mayAsk(): boolean {
-    const { on = 0, asks = 0 } = this.state;
-    return asks < MAX_TRIES && Date.now() - on < SWITCH_MAX_AGE_MS;
-  }
-
-  asked(): void {
-    const { state } = this;
-    this.state = { ...state, asks: (state.asks ?? 0) + 1 };
+    const { on, asks } = this.get();
+    return asks! < MAX_TRIES && Date.now() - on! < SWITCH_MAX_AGE_MS;
   }
 
   /** Closed: what still waits is for the next page. */
@@ -145,20 +131,18 @@ export class FinalConsent {
   }
 
   /** Sends the waiting record, once per page. */
-  send(waited = false): void {
-    const { state } = this;
-    const { event } = state;
+  send(waited?: boolean): void {
+    const { event, tries } = this.get();
     if (!event || this.tried === event.event_id) return;
+    this.stop();
     // Some sites say setConsent({ analytics: false }) on every page until their banner has loaded.
     if (!waited && event.event_data.consent_detected.source === 'set_consent') {
-      clearTimeout(this.timer);
       this.timer = setTimeout(() => this.send(true), SET_CONSENT_WAIT_MS);
       return;
     }
     this.tried = event.event_id;
-    const tries = (state.tries ?? 0) + 1;
     // The last try leaves no record behind.
-    this.state = { ...state, asks: 0, tries, event: tries < MAX_TRIES ? event : undefined };
+    this.set({ asks: 0, tries: tries! + 1, event: tries! + 1 < MAX_TRIES ? event : undefined });
     fetch(this.endpoint(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -168,10 +152,11 @@ export class FinalConsent {
       referrerPolicy: 'origin', // ingest checks the origin; the page address stays here
     })
       .then(({ ok, status }) => {
+        const now = this.get().event;
         // Same reading of a 4xx as the queue: 403, 408 and 429 mean "not now", the rest "never".
-        const settled = ok || (status >= 400 && status < 500 && ![403, 408, 429].includes(status));
-        // Erase it, unless a newer refusal has replaced it meanwhile.
-        if (settled && this.state.event?.event_id === event.event_id) this.state = { ...this.state, event: undefined };
+        // A newer refusal that has replaced this one meanwhile stays.
+        if (now && now.event_id === event.event_id
+          && (ok || (status >= 400 && status < 500 && ![403, 408, 429].includes(status)))) this.set({ event: undefined });
       })
       .catch(() => { /* not delivered: a later page tries again */ });
   }
